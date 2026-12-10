@@ -1,4 +1,4 @@
--- Initial D1 SQLite schema for trip-app
+-- Initial D1 SQLite schema for roambook
 -- Accounts (Google Sign-In), Trips, Compressed R2 Photos, Friends, and Consent-Gated Shared Trips
 
 CREATE TABLE IF NOT EXISTS users (

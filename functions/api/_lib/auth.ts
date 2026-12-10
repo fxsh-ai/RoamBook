@@ -1,7 +1,7 @@
 import type { Env } from './env.ts';
 import { getAppOrigin } from './http.ts';
 
-export const SESSION_COOKIE_NAME = 'trip_session';
+export const SESSION_COOKIE_NAME = 'roambook_session';
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
 
 export interface AuthenticatedSession {

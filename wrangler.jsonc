@@ -1,12 +1,12 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "trip-app",
+  "name": "roambook",
   "compatibility_date": "2026-01-15",
   "pages_build_output_dir": "dist",
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "trip-app-db",
+      "database_name": "roambook-db",
       "database_id": "local-dev-only",
       "migrations_dir": "migrations"
     }
@@ -14,7 +14,7 @@
   "r2_buckets": [
     {
       "binding": "PHOTOS_BUCKET",
-      "bucket_name": "trip-app-photos"
+      "bucket_name": "roambook-photos"
     }
   ]
 }

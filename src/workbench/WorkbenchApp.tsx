@@ -357,7 +357,7 @@ export function WorkbenchApp() {
 
   return (
     <main style={{ fontFamily: 'monospace', maxWidth: 900, margin: '24px auto', padding: '0 16px' }}>
-      <h1>Trip Ingestion Workbench (Barebones, No UI Design)</h1>
+      <h1>roambook ingestion workbench (barebones, no UI design)</h1>
 
       <section>
         <h2>1. Google Account</h2>

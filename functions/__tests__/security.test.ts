@@ -73,7 +73,7 @@ describe('CSRF same-origin enforcement and cookie parsing', () => {
   });
 
   it('extracts named cookie accurately', () => {
-    expect(parseCookie('a=1; trip_session=tok%2F123; b=2', 'trip_session')).toBe('tok/123');
-    expect(parseCookie('a=1', 'trip_session')).toBeNull();
+    expect(parseCookie('a=1; roambook_session=tok%2F123; b=2', 'roambook_session')).toBe('tok/123');
+    expect(parseCookie('a=1', 'roambook_session')).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 {
-  "name": "trip-app",
+  "name": "roambook",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "fullstack": "wrangler pages dev --port 8788 -- npm run dev",
-    "db:migrate:local": "wrangler d1 migrations apply trip-app-db --local",
+    "db:migrate:local": "wrangler d1 migrations apply roambook-db --local",
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
