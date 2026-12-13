@@ -26,7 +26,8 @@ export interface TripOverlapOptions {
   maxDistanceKm?: number;
 }
 
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const MS_PER_DAY = 86_400_000;
+const DISTANCE_ROUNDING_SCALE = 10;
 
 function parseDateDayMs(dateStr: string): number {
   return Date.parse(`${dateStr}T00:00:00Z`);
@@ -73,18 +74,17 @@ export function findOverlappingFriendTrips(
           ? Math.floor((rawOverlapEnd - rawOverlapStart) / MS_PER_DAY) + 1
           : 0;
 
-      const bothHaveGps =
+      if (
         mine.lat !== null &&
         mine.lng !== null &&
         theirs.lat !== null &&
         theirs.lng !== null &&
         isValidCoordinate(mine.lat, mine.lng) &&
-        isValidCoordinate(theirs.lat, theirs.lng);
-
-      if (bothHaveGps) {
+        isValidCoordinate(theirs.lat, theirs.lng)
+      ) {
         const dist = haversineKm(
-          { lat: mine.lat!, lng: mine.lng! },
-          { lat: theirs.lat!, lng: theirs.lng! },
+          { lat: mine.lat, lng: mine.lng },
+          { lat: theirs.lat, lng: theirs.lng },
         );
         if (dist <= maxDistanceKm) {
           matches.push({
@@ -92,7 +92,7 @@ export function findOverlappingFriendTrips(
             friendTripId: theirs.id,
             friendUserId: theirs.userId,
             overlapDays,
-            distanceKm: Math.round(dist * 10) / 10,
+            distanceKm: Math.round(dist * DISTANCE_ROUNDING_SCALE) / DISTANCE_ROUNDING_SCALE,
             matchedBy: 'gps_and_date',
           });
         }
@@ -198,6 +198,14 @@ export function buildTripShareProposal(
   };
 }
 
+export const SHARE_SELECTION_ACTION_TYPES = {
+  select_all: 'select_all',
+  deselect_all: 'deselect_all',
+  use_suggested: 'use_suggested',
+  toggle_photo: 'toggle_photo',
+  explicit: 'explicit',
+} as const;
+
 export type ShareSelectionAction =
   | { type: 'select_all' }
   | { type: 'deselect_all' }
@@ -216,13 +224,13 @@ export function resolveShareSelection(
   const allowedIds = new Set(proposal.items.map((item) => item.photoId));
 
   switch (action.type) {
-    case 'select_all':
+    case SHARE_SELECTION_ACTION_TYPES.select_all:
       return proposal.items.map((item) => item.photoId);
-    case 'deselect_all':
+    case SHARE_SELECTION_ACTION_TYPES.deselect_all:
       return [];
-    case 'use_suggested':
+    case SHARE_SELECTION_ACTION_TYPES.use_suggested:
       return proposal.items.filter((item) => item.preselected).map((item) => item.photoId);
-    case 'toggle_photo': {
+    case SHARE_SELECTION_ACTION_TYPES.toggle_photo: {
       const next = new Set(action.currentSelectedIds.filter((id) => allowedIds.has(id)));
       if (allowedIds.has(action.photoId)) {
         if (next.has(action.photoId)) {
@@ -235,7 +243,7 @@ export function resolveShareSelection(
         .map((item) => item.photoId)
         .filter((id) => next.has(id));
     }
-    case 'explicit': {
+    case SHARE_SELECTION_ACTION_TYPES.explicit: {
       const wanted = new Set(action.photoIds);
       return proposal.items
         .map((item) => item.photoId)

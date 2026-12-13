@@ -18,6 +18,11 @@ export interface PhotoCandidateInput {
 
 export type DetectedTripStatus = 'confirmed' | 'maybe';
 
+export const DETECTED_TRIP_STATUS = {
+  confirmed: 'confirmed',
+  maybe: 'maybe',
+} as const satisfies Record<DetectedTripStatus, DetectedTripStatus>;
+
 export interface DetectedTrip {
   tempId: string;
   status: DetectedTripStatus;
@@ -48,7 +53,7 @@ export interface TripClusteringResult {
   unlocatedPhotos: PhotoCandidateInput[];
 }
 
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const MS_PER_DAY = 86_400_000;
 
 export function toUtcDateString(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
@@ -168,8 +173,11 @@ export function clusterPhotosIntoTrips(
 
   clusters.forEach((cluster, index) => {
     const sortedDays = [...cluster.distinctDayKeys].sort();
-    const startDate = sortedDays[0]!;
-    const endDate = sortedDays[sortedDays.length - 1]!;
+    const startDate = sortedDays[0];
+    const endDate = sortedDays[sortedDays.length - 1];
+    if (startDate === undefined || endDate === undefined) {
+      throw new Error('Cluster unexpectedly has no distinct days');
+    }
     const distinctDays = sortedDays.length;
 
     const isMultiDay = distinctDays > 1;
@@ -178,7 +186,9 @@ export function clusterPhotosIntoTrips(
       multiDayPlaces.some((place) => haversineKm(cluster.centroid, place) <= samePlaceRadiusKm);
 
     const status: DetectedTripStatus =
-      isMultiDay || promotedFromKnownPlace ? 'confirmed' : 'maybe';
+      isMultiDay || promotedFromKnownPlace
+        ? DETECTED_TRIP_STATUS.confirmed
+        : DETECTED_TRIP_STATUS.maybe;
 
     const trip: DetectedTrip = {
       tempId: `trip-${index + 1}-${startDate}`,
@@ -192,7 +202,7 @@ export function clusterPhotosIntoTrips(
       peopleSummary: summarizePeople(cluster.photos),
     };
 
-    if (status === 'confirmed') {
+    if (status === DETECTED_TRIP_STATUS.confirmed) {
       confirmedTrips.push(trip);
     } else {
       maybeTrips.push(trip);

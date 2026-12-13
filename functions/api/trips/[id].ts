@@ -111,7 +111,7 @@ export const onRequestPatch: PagesFunction<AppContext['env']> = async ({
 
   // If the user just confirmed a trip with coordinates, auto-promote any other 1-day "maybe"
   // trips within 50 km so all visits to that destination become confirmed trips.
-  let promotedSiblingIds: string[] = [];
+  const promotedSiblingIds: string[] = [];
   if (
     nextStatus === 'confirmed' &&
     nextLat !== null &&

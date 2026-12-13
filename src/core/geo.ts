@@ -10,7 +10,8 @@ export interface HomeBase extends LatLng {
 }
 
 const EARTH_RADIUS_KM = 6371;
-const DEG_TO_RAD = Math.PI / 180;
+const HALF_CIRCLE_DEGREES = 180;
+const DEG_TO_RAD = Math.PI / HALF_CIRCLE_DEGREES;
 
 /**
  * Rejects NaN, out-of-bounds values, and the (0, 0) sentinel that Google Takeout
@@ -19,8 +20,7 @@ const DEG_TO_RAD = Math.PI / 180;
 export function isValidCoordinate(lat: number, lng: number): boolean {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
   if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false;
-  if (Math.abs(lat) < 1e-6 && Math.abs(lng) < 1e-6) return false;
-  return true;
+  return !(Math.abs(lat) < 1e-6 && Math.abs(lng) < 1e-6);
 }
 
 export function haversineKm(a: LatLng, b: LatLng): number {

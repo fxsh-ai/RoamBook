@@ -16,6 +16,7 @@ import {
 } from '../core/zipReader.ts';
 
 const IMAGE_EXTENSIONS = /\.(jpe?g|png|webp|heic)$/i;
+const PROGRESS_REPORT_INTERVAL = 25;
 
 export interface ScannedPhotoSource {
   id: string;
@@ -77,9 +78,7 @@ export async function scanFolderForTrips(
   const sourcesById = new Map<string, ScannedPhotoSource>();
   let exifFallbackCount = 0;
 
-  for (let i = 0; i < mediaPaths.length; i++) {
-    const mediaPath = mediaPaths[i]!;
-    const mediaFile = mediaByPath.get(mediaPath)!;
+  for (const [index, [mediaPath, mediaFile]] of [...mediaByPath].entries()) {
     const sidecarPath = sidecarMatches.get(mediaPath);
 
     let takenAtMs: number | null = null;
@@ -129,8 +128,11 @@ export async function scanFolderForTrips(
       readBlob: async () => mediaFile,
     });
 
-    if (onProgress && (i % 25 === 0 || i === mediaPaths.length - 1)) {
-      onProgress({ phase: 'Scanning metadata', done: i + 1, total: mediaPaths.length });
+    if (
+      onProgress &&
+      (index % PROGRESS_REPORT_INTERVAL === 0 || index === mediaPaths.length - 1)
+    ) {
+      onProgress({ phase: 'Scanning metadata', done: index + 1, total: mediaPaths.length });
     }
   }
 
@@ -179,9 +181,7 @@ export async function scanTakeoutZipForTrips(
   const candidates: PhotoCandidateInput[] = [];
   const sourcesById = new Map<string, ScannedPhotoSource>();
 
-  for (let i = 0; i < mediaPaths.length; i++) {
-    const mediaPath = mediaPaths[i]!;
-    const mediaEntry = mediaByPath.get(mediaPath)!;
+  for (const [index, [mediaPath, mediaEntry]] of [...mediaByPath].entries()) {
     const sidecarPath = sidecarMatches.get(mediaPath);
 
     let takenAtMs: number | null = null;
@@ -223,8 +223,11 @@ export async function scanTakeoutZipForTrips(
       },
     });
 
-    if (onProgress && (i % 25 === 0 || i === mediaPaths.length - 1)) {
-      onProgress({ phase: 'Scanning ZIP sidecars', done: i + 1, total: mediaPaths.length });
+    if (
+      onProgress &&
+      (index % PROGRESS_REPORT_INTERVAL === 0 || index === mediaPaths.length - 1)
+    ) {
+      onProgress({ phase: 'Scanning ZIP sidecars', done: index + 1, total: mediaPaths.length });
     }
   }
 

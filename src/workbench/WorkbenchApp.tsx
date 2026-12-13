@@ -9,6 +9,8 @@ import {
   type TakeoutScanReport,
 } from './takeoutScanner.ts';
 
+const BYTES_PER_MIB = 1_048_576;
+
 interface AuthUser {
   id: string;
   email: string;
@@ -106,7 +108,7 @@ export function WorkbenchApp() {
 
   useEffect(() => {
     let active = true;
-    (async () => {
+    void (async () => {
       try {
         const res = await fetch('/api/auth/me');
         if (!res.ok) return;
@@ -206,7 +208,7 @@ export function WorkbenchApp() {
 
     setPickerPolling(true);
     const sid = data.sessionId;
-    pollTimerRef.current = window.setInterval(async () => {
+    const poll = async () => {
       const pollRes = await fetch(`/api/picker/sessions/${encodeURIComponent(sid)}`);
       if (!pollRes.ok) return;
       const pollData = (await pollRes.json()) as {
@@ -218,7 +220,8 @@ export function WorkbenchApp() {
         setPickerItems(pollData.items);
         log(`Picker complete: ${pollData.items.length} items selected`);
       }
-    }, 3000);
+    };
+    pollTimerRef.current = window.setInterval(() => void poll(), 3000);
   };
 
   const handleImportPicker = async () => {
@@ -266,7 +269,7 @@ export function WorkbenchApp() {
   const handleZipPick = async (files: FileList | null) => {
     const file = files?.[0];
     if (!file) return;
-    log(`Scanning ZIP (${(file.size / 1024 / 1024).toFixed(1)} MB) central directory locally...`);
+    log(`Scanning ZIP (${(file.size / BYTES_PER_MIB).toFixed(1)} MB) central directory locally...`);
     try {
       const report = await scanTakeoutZipForTrips(file, currentHomeBases(), [], setScanProgress);
       setScanProgress(null);
@@ -347,7 +350,7 @@ export function WorkbenchApp() {
       }
 
       log(
-        `Saved ${uploaded}/${trip.photos.length} photos (${(rawBytes / 1024 / 1024).toFixed(1)} MB raw -> ${(compressedBytes / 1024 / 1024).toFixed(2)} MB WebP)`,
+        `Saved ${uploaded}/${trip.photos.length} photos (${(rawBytes / BYTES_PER_MIB).toFixed(1)} MB raw -> ${(compressedBytes / BYTES_PER_MIB).toFixed(2)} MB WebP)`,
       );
       await loadTrips();
     } finally {
@@ -369,7 +372,7 @@ export function WorkbenchApp() {
               Signed in as <strong>{user.name}</strong> ({user.email}) | Picker token:{' '}
               {user.hasGooglePickerAccess ? 'ready' : 'missing'}
             </p>
-            <button type="button" onClick={handleLogout}>
+            <button type="button" onClick={() => void handleLogout()}>
               Sign out
             </button>
           </div>
@@ -385,17 +388,34 @@ export function WorkbenchApp() {
         <div>
           <label>
             Label:{' '}
-            <input value={homeLabel} onChange={(e) => setHomeLabel(e.target.value)} />
+            <input
+              placeholder="e.g. Home"
+              value={homeLabel}
+              onChange={(e) => setHomeLabel(e.target.value)}
+            />
           </label>{' '}
           <label>
-            Lat: <input value={homeLat} onChange={(e) => setHomeLat(e.target.value)} size={10} />
+            Lat:{' '}
+            <input
+              placeholder="e.g. 40.7128"
+              value={homeLat}
+              onChange={(e) => setHomeLat(e.target.value)}
+              size={10}
+            />
           </label>{' '}
           <label>
-            Lng: <input value={homeLng} onChange={(e) => setHomeLng(e.target.value)} size={10} />
+            Lng:{' '}
+            <input
+              placeholder="e.g. -74.0060"
+              value={homeLng}
+              onChange={(e) => setHomeLng(e.target.value)}
+              size={10}
+            />
           </label>{' '}
           <label>
             Radius km:{' '}
             <input
+              placeholder="e.g. 50"
               value={homeRadiusKm}
               onChange={(e) => setHomeRadiusKm(e.target.value)}
               size={5}
@@ -405,7 +425,7 @@ export function WorkbenchApp() {
             Use my location
           </button>{' '}
           {user && (
-            <button type="button" onClick={handleSaveHome}>
+            <button type="button" onClick={() => void handleSaveHome()}>
               Save home
             </button>
           )}
@@ -416,7 +436,7 @@ export function WorkbenchApp() {
 
       <section>
         <h2>3. Test Google Photos Picker</h2>
-        <button type="button" onClick={handleStartPicker} disabled={!user}>
+        <button type="button" onClick={() => void handleStartPicker()} disabled={!user}>
           Open Google Photos Picker
         </button>{' '}
         {pickerPolling && (
@@ -449,7 +469,7 @@ export function WorkbenchApp() {
                 value={pickerPlace}
                 onChange={(e) => setPickerPlace(e.target.value)}
               />{' '}
-              <button type="button" onClick={handleImportPicker}>
+              <button type="button" onClick={() => void handleImportPicker()}>
                 Import into local R2/D1
               </button>
             </div>
@@ -476,7 +496,7 @@ export function WorkbenchApp() {
               type="file"
               webkitdirectory=""
               multiple
-              onChange={(e) => handleFolderPick(e.target.files)}
+              onChange={(e) => void handleFolderPick(e.target.files)}
             />
           </label>
         </div>
@@ -486,7 +506,7 @@ export function WorkbenchApp() {
             <input
               type="file"
               accept=".zip,application/zip"
-              onChange={(e) => handleZipPick(e.target.files)}
+              onChange={(e) => void handleZipPick(e.target.files)}
             />
           </label>
         </div>
@@ -523,7 +543,7 @@ export function WorkbenchApp() {
                   <button
                     type="button"
                     disabled={!user || uploadingTripId === trip.tempId}
-                    onClick={() => handleSaveDetectedTrip(trip)}
+                    onClick={() => void handleSaveDetectedTrip(trip)}
                   >
                     {uploadingTripId === trip.tempId ? 'Compressing & saving...' : 'Save to D1/R2'}
                   </button>
@@ -543,7 +563,7 @@ export function WorkbenchApp() {
                   <button
                     type="button"
                     disabled={!user || uploadingTripId === trip.tempId}
-                    onClick={() => handleSaveDetectedTrip({ ...trip, status: 'confirmed' })}
+                    onClick={() => void handleSaveDetectedTrip({ ...trip, status: 'confirmed' })}
                   >
                     Confirm & save
                   </button>
