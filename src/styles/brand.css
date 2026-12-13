@@ -1,0 +1,65 @@
+/* Brand layer: the only file an app overrides to rebrand the kit.
+   Ramps are 12-step OKLCH scales (1-2 app backgrounds, 3-5 component fills, 6-8 borders,
+   9-10 solid fills, 11 low-contrast text, 12 high-contrast text). Each step pairs its light
+   and dark value through light-dark(), so the active color-scheme picks one (see tokens.css). */
+
+:root {
+    --neutral-1: light-dark(oklch(0.990 0.000 240), oklch(0.178 0.001 240));
+    --neutral-2: light-dark(oklch(0.968 0.001 240), oklch(0.205 0.002 240));
+    --neutral-3: light-dark(oklch(0.946 0.001 240), oklch(0.250 0.004 240));
+    --neutral-4: light-dark(oklch(0.924 0.002 240), oklch(0.285 0.005 240));
+    --neutral-5: light-dark(oklch(0.900 0.003 240), oklch(0.320 0.006 240));
+    --neutral-6: light-dark(oklch(0.872 0.004 240), oklch(0.360 0.007 240));
+    --neutral-7: light-dark(oklch(0.835 0.005 240), oklch(0.420 0.007 240));
+    --neutral-8: light-dark(oklch(0.775 0.007 240), oklch(0.500 0.009 240));
+    --neutral-9: light-dark(oklch(0.600 0.012 240), oklch(0.600 0.012 240));
+    --neutral-10: light-dark(oklch(0.560 0.012 240), oklch(0.650 0.011 240));
+    --neutral-11: light-dark(oklch(0.470 0.010 240), oklch(0.800 0.007 240));
+    --neutral-12: light-dark(oklch(0.240 0.005 240), oklch(0.950 0.003 240));
+    --accent-1: light-dark(oklch(0.990 0.005 355), oklch(0.180 0.015 355));
+    --accent-2: light-dark(oklch(0.972 0.012 355), oklch(0.207 0.026 355));
+    --accent-3: light-dark(oklch(0.950 0.026 355), oklch(0.252 0.050 355));
+    --accent-4: light-dark(oklch(0.928 0.042 355), oklch(0.287 0.068 355));
+    --accent-5: light-dark(oklch(0.904 0.058 355), oklch(0.322 0.082 355));
+    --accent-6: light-dark(oklch(0.876 0.072 355), oklch(0.362 0.095 355));
+    --accent-7: light-dark(oklch(0.838 0.090 355), oklch(0.422 0.110 355));
+    --accent-8: light-dark(oklch(0.778 0.120 355), oklch(0.502 0.140 355));
+    --accent-9: light-dark(oklch(0.565 0.205 355), oklch(0.610 0.200 355));
+    --accent-10: light-dark(oklch(0.520 0.198 355), oklch(0.655 0.188 355));
+    --accent-11: light-dark(oklch(0.470 0.178 355), oklch(0.810 0.105 355));
+    --accent-12: light-dark(oklch(0.250 0.090 355), oklch(0.950 0.038 355));
+
+    --font-sans: 'Geist Variable', 'Geist', system-ui, -apple-system, sans-serif;
+    --font-display: 'Bricolage Grotesque Variable', 'Bricolage Grotesque', system-ui, sans-serif;
+    --font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
+
+    /* Radius names map onto the shared squircle scale in base/theme.css and base/shape.css. */
+    /* Small parts inside a control: chips, checkboxes, code cells. Plain rounding, not squircle-smoothed. */
+    --radius-2xs: 6px;
+    --radius-xs: 10px;
+    --radius-sm: var(--r-control);
+    --radius-md: var(--r-tile);
+    --radius-lg: var(--r-card);
+    --radius-xl: var(--r-sheet);
+    --radius-full: var(--r-capsule);
+
+    /* Map palette: the basemap is recolored at runtime from these, so it follows the theme. */
+    --map-land: light-dark(oklch(0.958 0.006 220), oklch(0.235 0.010 245));
+    --map-water: light-dark(oklch(0.865 0.040 228), oklch(0.165 0.018 250));
+    --map-park: light-dark(oklch(0.935 0.022 155), oklch(0.255 0.018 165));
+    --map-ice: light-dark(oklch(0.985 0.004 220), oklch(0.300 0.008 245));
+    --map-road: light-dark(oklch(0.995 0.000 0), oklch(0.300 0.010 245));
+    --map-road-major: light-dark(oklch(0.920 0.020 75), oklch(0.340 0.012 245));
+    --map-boundary: light-dark(oklch(0.760 0.020 240), oklch(0.400 0.014 245));
+    --map-label: light-dark(oklch(0.480 0.012 240), oklch(0.700 0.012 245));
+    --map-label-halo: light-dark(oklch(0.985 0.004 220), oklch(0.200 0.010 245));
+
+    /* Photo chrome: rings around map pins, text and scrims laid over photos, the viewer's black. */
+    --map-pin-ring: light-dark(oklch(1 0 0), oklch(0.96 0.004 240));
+    --on-photo: oklch(1 0 0);
+    --on-photo-muted: oklch(1 0 0 / 0.82);
+    --photo-scrim: oklch(0.12 0.01 250 / 0.72);
+    --photo-scrim-clear: oklch(0.12 0.01 250 / 0);
+    --viewer-bg: oklch(0.08 0 0);
+    --map-dim: light-dark(oklch(0.96 0.005 240 / 0.7), oklch(0.12 0.01 250 / 0.72));
+}

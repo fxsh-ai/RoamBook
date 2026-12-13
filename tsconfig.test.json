@@ -1,8 +1,18 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "types": ["vitest/globals", "node", "@cloudflare/workers-types"]
+    "noUncheckedIndexedAccess": false,
+    "types": [
+      "vite/client",
+      "node",
+      "vitest/globals",
+      "@testing-library/jest-dom"
+    ]
   },
-  "include": ["src/__tests__", "functions/__tests__"],
+  "include": [
+    "src",
+    "e2e",
+    "vitest.setup.ts"
+  ],
   "exclude": []
 }
