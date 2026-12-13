@@ -3,7 +3,7 @@ import type { AppContext } from '../../_lib/env.ts';
 import { errorResponse } from '../../_lib/http.ts';
 
 /**
- * Streams a stored photo from R2 only if the caller owns it OR is a member of a trip_group
+ * Streams a stored photo from D1 only if the caller owns it OR is a member of a trip_group
  * for which the photo owner explicitly approved sharing this exact photo.
  */
 export const onRequestGet: PagesFunction<AppContext['env']> = async ({
@@ -16,8 +16,9 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
 
   const photoId = String(params.id ?? '').trim();
   const photo = await env.DB.prepare(
-    `SELECT p.id, p.user_id, p.r2_key, p.mime_type
+    `SELECT p.id, p.user_id, COALESCE(pb.mime_type, p.mime_type) AS mime_type, pb.data
      FROM photos p
+     LEFT JOIN photo_blobs pb ON pb.photo_id = p.id
      WHERE p.id = ?
        AND (
          p.user_id = ?
@@ -30,17 +31,27 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
        )`,
   )
     .bind(photoId, session.userId, session.userId)
-    .first<{ id: string; user_id: string; r2_key: string; mime_type: string }>();
+    .first<{
+      id: string;
+      user_id: string;
+      mime_type: string;
+      data: ArrayBuffer | number[] | Uint8Array | null;
+    }>();
 
   if (!photo) return errorResponse('Photo not found', 404);
+  if (!photo.data) return errorResponse('Photo asset missing', 404);
 
-  const object = await env.PHOTOS_BUCKET.get(photo.r2_key);
-  if (!object) return errorResponse('Photo asset missing', 404);
+  const bytes =
+    photo.data instanceof Uint8Array
+      ? photo.data
+      : photo.data instanceof ArrayBuffer
+        ? new Uint8Array(photo.data)
+        : new Uint8Array(photo.data);
 
-  return new Response(object.body, {
+  return new Response(bytes, {
     status: 200,
     headers: {
-      'Content-Type': photo.mime_type,
+      'Content-Type': photo.mime_type || 'image/jpeg',
       'Cache-Control': 'private, max-age=3600',
       'X-Content-Type-Options': 'nosniff',
     },

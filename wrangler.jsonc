@@ -7,14 +7,8 @@
     {
       "binding": "DB",
       "database_name": "roambook-db",
-      "database_id": "local-dev-only",
+      "database_id": "ae834949-c43d-4069-9e02-d1820f7818a7",
       "migrations_dir": "migrations"
-    }
-  ],
-  "r2_buckets": [
-    {
-      "binding": "PHOTOS_BUCKET",
-      "bucket_name": "roambook-photos"
     }
   ]
 }

@@ -66,7 +66,7 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
   }
   const meta = metaResult.data;
 
-  // Deduplicate by (user_id, source, external_id) before touching R2.
+  // Deduplicate by (user_id, source, external_id) before writing.
   const existing = await env.DB.prepare(
     `SELECT id FROM photos WHERE user_id = ? AND source = ? AND external_id = ?`,
   )
@@ -89,23 +89,19 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
   const photoId = crypto.randomUUID();
   const ext =
     verifiedMime === 'image/webp' ? 'webp' : verifiedMime === 'image/png' ? 'png' : 'jpg';
-  const r2Key = `users/${session.userId}/trips/${tripId}/${photoId}.${ext}`;
+  const storageKey = `d1/users/${session.userId}/trips/${tripId}/${photoId}.${ext}`;
 
-  await env.PHOTOS_BUCKET.put(r2Key, bytes, {
-    httpMetadata: { contentType: verifiedMime },
-  });
-
-  await env.DB.prepare(
-    `INSERT INTO photos (
-      id, user_id, trip_id, r2_key, source, external_id, file_name,
-      taken_at_ms, lat, lng, people_json, mime_type, width, height, size_bytes, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO photos (
+        id, user_id, trip_id, r2_key, source, external_id, file_name,
+        taken_at_ms, lat, lng, people_json, mime_type, width, height, size_bytes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
       photoId,
       session.userId,
       tripId,
-      r2Key,
+      storageKey,
       meta.source,
       meta.externalId,
       meta.fileName,
@@ -118,8 +114,11 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
       meta.height ?? null,
       bytes.byteLength,
       Date.now(),
-    )
-    .run();
+    ),
+    env.DB.prepare(
+      `INSERT INTO photo_blobs (photo_id, mime_type, data) VALUES (?, ?, ?)`,
+    ).bind(photoId, verifiedMime, bytes),
+  ]);
 
   return jsonResponse({ id: photoId, duplicate: false, sizeBytes: bytes.byteLength }, 201);
 };

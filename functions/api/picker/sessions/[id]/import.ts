@@ -115,27 +115,23 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
       );
       const photoId = crypto.randomUUID();
       const ext = mimeType === 'image/webp' ? 'webp' : mimeType === 'image/png' ? 'png' : 'jpg';
-      const r2Key = `users/${session.userId}/trips/${tripId}/${photoId}.${ext}`;
-
-      await env.PHOTOS_BUCKET.put(r2Key, bytes, {
-        httpMetadata: { contentType: mimeType },
-      });
+      const storageKey = `d1/users/${session.userId}/trips/${tripId}/${photoId}.${ext}`;
 
       const takenAtMs = item.createTime && Number.isFinite(Date.parse(item.createTime))
         ? Date.parse(item.createTime)
         : now;
 
-      await env.DB.prepare(
-        `INSERT INTO photos (
-          id, user_id, trip_id, r2_key, source, external_id, file_name,
-          taken_at_ms, lat, lng, people_json, mime_type, width, height, size_bytes, created_at
-        ) VALUES (?, ?, ?, ?, 'picker', ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)`,
-      )
-        .bind(
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO photos (
+            id, user_id, trip_id, r2_key, source, external_id, file_name,
+            taken_at_ms, lat, lng, people_json, mime_type, width, height, size_bytes, created_at
+          ) VALUES (?, ?, ?, ?, 'picker', ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)`,
+        ).bind(
           photoId,
           session.userId,
           tripId,
-          r2Key,
+          storageKey,
           item.id,
           item.mediaFile?.filename ?? `${item.id}.${ext}`,
           takenAtMs,
@@ -146,8 +142,11 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
           item.mediaFile?.mediaFileMetadata?.height ?? null,
           bytes.byteLength,
           now,
-        )
-        .run();
+        ),
+        env.DB.prepare(
+          `INSERT INTO photo_blobs (photo_id, mime_type, data) VALUES (?, ?, ?)`,
+        ).bind(photoId, mimeType, bytes),
+      ]);
 
       importedCount += 1;
     } catch (err) {
