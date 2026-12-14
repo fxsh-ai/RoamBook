@@ -14,13 +14,15 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
   request,
   env,
 }) => {
+  const googleOAuthConfigured = Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
   const session = await getSession(request, env);
   if (!session) {
-    return jsonResponse({ authenticated: false, user: null });
+    return jsonResponse({ authenticated: false, googleOAuthConfigured, user: null });
   }
 
   return jsonResponse({
     authenticated: true,
+    googleOAuthConfigured,
     user: {
       id: session.userId,
       email: session.email,

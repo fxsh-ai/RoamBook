@@ -8,6 +8,8 @@ import { getSession } from '../_lib/auth.ts';
 import type { AppContext } from '../_lib/env.ts';
 import { errorResponse, jsonResponse } from '../_lib/http.ts';
 
+const MATCH_STATUS_PENDING = 'pending';
+
 function parseStringArray(raw: string | null): string[] {
   if (!raw) return [];
   try {
@@ -129,7 +131,8 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
     );
 
     for (const overlap of overlaps) {
-      // Avoid creating mirrored duplicates if either direction already exists.
+      // Check either direction so legacy non-canonical rows are never duplicated, then insert
+      // in canonical trip-ID order with INSERT OR IGNORE so concurrent GETs cannot hit UNIQUE.
       const existing = await env.DB.prepare(
         `SELECT id FROM trip_match_requests
          WHERE (requester_trip_id = ? AND target_trip_id = ?)
@@ -144,18 +147,25 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
         .first<{ id: string }>();
 
       if (!existing) {
+        const myTripFirst = overlap.myTripId < overlap.friendTripId;
+        const firstUserId = myTripFirst ? session.userId : overlap.friendUserId;
+        const secondUserId = myTripFirst ? overlap.friendUserId : session.userId;
+        const firstTripId = myTripFirst ? overlap.myTripId : overlap.friendTripId;
+        const secondTripId = myTripFirst ? overlap.friendTripId : overlap.myTripId;
+
         await env.DB.prepare(
-          `INSERT INTO trip_match_requests (
+          `INSERT OR IGNORE INTO trip_match_requests (
             id, requester_user_id, target_user_id, requester_trip_id, target_trip_id,
             status, overlap_days, distance_km, matched_by, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
           .bind(
             crypto.randomUUID(),
-            session.userId,
-            overlap.friendUserId,
-            overlap.myTripId,
-            overlap.friendTripId,
+            firstUserId,
+            secondUserId,
+            firstTripId,
+            secondTripId,
+            MATCH_STATUS_PENDING,
             overlap.overlapDays,
             overlap.distanceKm,
             overlap.matchedBy,
@@ -210,11 +220,16 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
       friend_end_date: string;
     }>();
 
+  const myAliasSet = new Set(
+    [session.name, ...myAliases].map((alias) => alias.trim().toLowerCase()).filter(Boolean),
+  );
+
   const matches = [];
   for (const row of pendingRows.results) {
     const friendUserId =
       row.requester_user_id === session.userId ? row.target_user_id : row.requester_user_id;
-    const friendInfo = friendInfoById.get(friendUserId) ?? { name: 'Friend', aliases: [] };
+    const friendInfo = friendInfoById.get(friendUserId);
+    if (!friendInfo) continue;
 
     const photoRows = await env.DB.prepare(
       `SELECT id, trip_id, taken_at_ms, people_json
@@ -232,13 +247,34 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
       people: parseStringArray(p.people_json),
     }));
 
+    // Match only against the friend's aliases so one-tap sharing proposes only photos with them.
     const proposal = buildTripShareProposal(
       row.my_trip_id,
       friendUserId,
       shareable,
-      myAliases,
+      [],
       friendInfo.aliases,
     );
+    const peopleByPhotoId = new Map(shareable.map((photo) => [photo.id, photo.people]));
+    const withFriendIds: string[] = [];
+    const soloIds: string[] = [];
+    const otherPeopleIds: string[] = [];
+    for (const item of proposal.items) {
+      if (item.preselected) {
+        withFriendIds.push(item.photoId);
+        continue;
+      }
+      const people = peopleByPhotoId.get(item.photoId) ?? [];
+      const hasOtherPerson = people.some((person) => {
+        const clean = person.trim().toLowerCase();
+        return clean.length > 0 && !myAliasSet.has(clean);
+      });
+      if (hasOtherPerson) {
+        otherPeopleIds.push(item.photoId);
+      } else {
+        soloIds.push(item.photoId);
+      }
+    }
 
     matches.push({
       matchId: row.id,
@@ -259,7 +295,12 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
         startDate: row.friend_start_date,
         endDate: row.friend_end_date,
       },
-      shareProposal: proposal,
+      shareProposal: {
+        totalTripPhotos: proposal.totalCount,
+        withFriendIds,
+        soloIds,
+        otherPeopleIds,
+      },
     });
   }
 

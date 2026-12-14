@@ -25,8 +25,18 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
   const state = url.searchParams.get('state');
   const oauthError = url.searchParams.get('error');
 
+  const origin = getAppOrigin(request, env);
+  const redirectWithError = (codeName: 'cancelled' | 'expired' | 'failed') =>
+    new Response(null, {
+      status: 302,
+      headers: {
+        Location: `${origin}/?auth_error=${codeName}`,
+        'Cache-Control': 'no-store',
+      },
+    });
+
   if (oauthError) {
-    return errorResponse(`Google sign-in cancelled or failed (${oauthError})`, 400);
+    return redirectWithError(oauthError === 'access_denied' ? 'cancelled' : 'failed');
   }
   if (!code || !state) {
     return errorResponse('Missing OAuth code or state', 400);
@@ -50,10 +60,9 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
   await env.DB.prepare('DELETE FROM oauth_states WHERE state = ?').bind(state).run();
 
   if (!stateRow || stateRow.expires_at < now) {
-    return errorResponse('Invalid or expired OAuth state', 400);
+    return redirectWithError('expired');
   }
 
-  const origin = getAppOrigin(request, env);
   const redirectUri = `${origin}/api/auth/google/callback`;
 
   const tokenRes = await fetch('https://oauth2.googleapis.com/token', {

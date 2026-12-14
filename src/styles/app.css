@@ -39,12 +39,24 @@ body:has(.app) { overflow: hidden; overscroll-behavior: none; background: var(--
     z-index: var(--z-sticky);
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: var(--space-3);
     pointer-events: none;
 }
 .map-top > * { pointer-events: auto; }
+.map-top .map-brand { margin-inline-end: auto; }
 .app:not([data-tab='map']) .map-top { display: none; }
+
+.map-zoom-controls {
+    position: absolute;
+    inset-inline-end: var(--space-3);
+    inset-block-start: 50%;
+    translate: 0 -50%;
+    z-index: var(--z-sticky);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+}
+.app:not([data-tab='map']) .map-zoom-controls { display: none; }
 
 .glass-chip {
     display: flex;
@@ -450,12 +462,26 @@ body:has(.app) { overflow: hidden; overscroll-behavior: none; background: var(--
 .match-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-block-start: var(--space-1); }
 .match-note { display: flex; align-items: center; gap: var(--space-2); color: var(--color-fg-subtle); font-size: var(--text-sm); }
 .invite-button { justify-self: start; }
+.request-actions { display: inline-flex; gap: var(--space-1); }
+.add-friend { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); }
+.add-friend .onboard-error { grid-column: 1 / -1; }
+
+/* ── First run: sign in, connect photos, add a trip ──────────────────── */
+
+.onboard-slot { max-inline-size: 440px; }
+.onboard-card { gap: var(--space-3); padding: var(--space-5); justify-items: start; }
+.onboard-body { color: var(--color-fg-muted); text-wrap: pretty; }
+.onboard-error { color: var(--color-danger-text); font-size: var(--text-sm); }
+.add-trip { display: grid; gap: var(--space-3); padding-block-end: var(--space-4); }
+.add-trip-place { display: flex; align-items: center; gap: var(--space-2); font-weight: var(--font-weight-semibold); }
+.add-trip-wait { color: var(--color-fg-subtle); font-size: var(--text-sm); }
 
 /* ── Wide screens: the map stays in view beside cards and trips ──────── */
 
 @media (min-width: 900px) {
     .app { --trip-sheet-inline: min(760px, 62vw); }
     .map-top { inset-inline: var(--space-5); inset-block-start: var(--space-5); }
+    .map-zoom-controls { inset-inline-end: var(--space-5); }
     .app-tabs .kit-tabs__nav {
         position: absolute;
         inset-block-end: var(--space-5);

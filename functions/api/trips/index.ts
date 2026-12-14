@@ -40,7 +40,109 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
      ORDER BY t.start_date DESC`,
   )
     .bind(session.userId)
-    .all();
+    .all<{
+      id: string;
+      title: string;
+      place_name: string | null;
+      country: string | null;
+      lat: number | null;
+      lng: number | null;
+      start_date: string;
+      end_date: string;
+      status: string;
+      promoted_from_known_place: number;
+      source: string;
+      photo_count: number;
+    }>();
+
+  const photoRows = await env.DB.prepare(
+    `SELECT id, trip_id, file_name, taken_at_ms, lat, lng, width, height
+     FROM photos
+     WHERE user_id = ?
+     ORDER BY taken_at_ms ASC`,
+  )
+    .bind(session.userId)
+    .all<{
+      id: string;
+      trip_id: string;
+      file_name: string;
+      taken_at_ms: number;
+      lat: number | null;
+      lng: number | null;
+      width: number | null;
+      height: number | null;
+    }>();
+
+  const photosByTrip = new Map<string, typeof photoRows.results>();
+  for (const photo of photoRows.results) {
+    const list = photosByTrip.get(photo.trip_id);
+    if (list) list.push(photo);
+    else photosByTrip.set(photo.trip_id, [photo]);
+  }
+
+  // Photos friends chose to share into a trip group show up only while both users are in that
+  // group and remain accepted friends.
+  const sharedPhotoRows = await env.DB.prepare(
+    `SELECT p.id, m.trip_id, u.name AS owner_name, p.taken_at_ms, p.lat, p.lng, p.width, p.height
+     FROM trip_group_members m
+     JOIN shared_trip_photos stp
+       ON stp.trip_group_id = m.trip_group_id
+      AND stp.owner_user_id != m.user_id
+     JOIN trip_group_members owner_m
+       ON owner_m.trip_group_id = stp.trip_group_id
+      AND owner_m.user_id = stp.owner_user_id
+     JOIN friendships f
+       ON f.status = 'accepted'
+      AND ((f.requester_id = m.user_id AND f.addressee_id = stp.owner_user_id)
+        OR (f.requester_id = stp.owner_user_id AND f.addressee_id = m.user_id))
+     JOIN photos p ON p.id = stp.photo_id AND p.user_id = stp.owner_user_id
+     JOIN users u ON u.id = stp.owner_user_id
+     WHERE m.user_id = ?`,
+  )
+    .bind(session.userId)
+    .all<{
+      id: string;
+      trip_id: string;
+      owner_name: string;
+      taken_at_ms: number;
+      lat: number | null;
+      lng: number | null;
+      width: number | null;
+      height: number | null;
+    }>();
+
+  for (const { owner_name, ...photo } of sharedPhotoRows.results) {
+    const shared = { ...photo, file_name: `Shared by ${owner_name}` };
+    const list = photosByTrip.get(photo.trip_id);
+    if (!list) photosByTrip.set(photo.trip_id, [shared]);
+    else if (!list.some((p) => p.id === photo.id)) list.push(shared);
+  }
+  for (const list of photosByTrip.values()) list.sort((a, b) => a.taken_at_ms - b.taken_at_ms);
+
+  const memberRows = await env.DB.prepare(
+    `SELECT m1.trip_id, u.id AS friend_id, u.name AS friend_name
+     FROM trip_group_members m1
+     JOIN trip_group_members m2 ON m2.trip_group_id = m1.trip_group_id AND m2.user_id != m1.user_id
+     JOIN users u ON u.id = m2.user_id
+     WHERE m1.user_id = ?`,
+  )
+    .bind(session.userId)
+    .all<{ trip_id: string; friend_id: string; friend_name: string }>();
+
+  const friendsByTrip = new Map<string, { id: string; name: string }[]>();
+  for (const row of memberRows.results) {
+    const list = friendsByTrip.get(row.trip_id) ?? [];
+    if (!list.some((f) => f.id === row.friend_id)) {
+      list.push({ id: row.friend_id, name: row.friend_name });
+    }
+    friendsByTrip.set(row.trip_id, list);
+  }
+
+  const trips = ownTrips.results.map((t) => ({
+    ...t,
+    photos: photosByTrip.get(t.id) ?? [],
+    friends: friendsByTrip.get(t.id) ?? [],
+  }));
 
   const sharedGroups = await env.DB.prepare(
     `SELECT
@@ -59,7 +161,7 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
     .all();
 
   return jsonResponse({
-    trips: ownTrips.results,
+    trips,
     sharedTrips: sharedGroups.results,
   });
 };

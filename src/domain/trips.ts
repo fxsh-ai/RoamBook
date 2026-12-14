@@ -1,15 +1,15 @@
-/** The trip and photo shapes the roambook screens read. Ingestion (core/) produces these; demo data fills them for now. */
+/** The trip and photo shapes the roambook screens read, hydrated from Cloudflare D1 and core/ ingestion. */
 import { DETECTED_TRIP_STATUS, type DetectedTripStatus } from '../core/tripClusterer';
 
 export const TRIP_STATUS = DETECTED_TRIP_STATUS;
 
 export interface Photo {
   id: string;
-  /** Image base URL without size params; `photoUrl` adds them. */
+  /** Image URL (e.g. /api/photos/:id/image). */
   src: string;
   width: number;
   height: number;
-  /** Average color, shown while the image loads. */
+  /** Fallback surface color shown while the image loads. */
   color: string;
   alt: string;
   /** 0-based day of the trip the photo was taken on. */
@@ -26,14 +26,35 @@ export interface Trip {
   title: string;
   place: string;
   country: string;
-  lat: number;
-  lng: number;
+  lat: number | null;
+  lng: number | null;
   /** ISO dates, inclusive. */
   start: string;
   end: string;
   status: DetectedTripStatus;
   photos: Photo[];
   friends: Friend[];
+}
+
+export interface LocatedTrip extends Trip {
+  lat: number;
+  lng: number;
+}
+
+export function hasCoordinates(trip: Trip): trip is LocatedTrip {
+  return (
+    typeof trip.lat === 'number' &&
+    typeof trip.lng === 'number' &&
+    Number.isFinite(trip.lat) &&
+    Number.isFinite(trip.lng)
+  );
+}
+
+/** Place display line without dangling commas when country is unknown. */
+export function formatTripLocation(trip: Pick<Trip, 'place' | 'country'>): string {
+  if (!trip.country) return trip.place;
+  if (trip.place.toLowerCase().includes(trip.country.toLowerCase())) return trip.place;
+  return `${trip.place}, ${trip.country}`;
 }
 
 const MS_PER_DAY = 86_400_000;
@@ -73,8 +94,11 @@ export function photosByDay(trip: Trip): { day: number; photos: Photo[] }[] {
   return [...groups.entries()].sort(([a], [b]) => a - b).map(([day, photos]) => ({ day, photos }));
 }
 
-/** Sized image URL. The demo set is on Unsplash's image CDN, which resizes on the fly. */
+/** Returns the image URL directly for app-served photos, or appends resize params for CDN URLs. */
 export function photoUrl(photo: Pick<Photo, 'src'>, width: number): string {
+  if (photo.src.startsWith('/') || photo.src.startsWith('blob:') || photo.src.startsWith('data:')) {
+    return photo.src;
+  }
   const dpr = typeof window === 'undefined' ? 1 : Math.min(window.devicePixelRatio || 1, 2);
   return `${photo.src}?w=${Math.round(width * dpr)}&q=70&auto=format&fit=crop`;
 }
@@ -86,9 +110,10 @@ export function sortTrips(trips: readonly Trip[]): Trip[] {
 
 export function tripStats(trips: readonly Trip[]) {
   const confirmed = trips.filter((t) => t.status === TRIP_STATUS.confirmed);
+  const countries = new Set(confirmed.map((t) => t.country.trim()).filter(Boolean));
   return {
     trips: confirmed.length,
-    countries: new Set(confirmed.map((t) => t.country)).size,
+    countries: countries.size,
     photos: confirmed.reduce((sum, t) => sum + t.photos.length, 0),
     days: confirmed.reduce((sum, t) => sum + tripDays(t), 0),
   };

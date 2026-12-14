@@ -1,4 +1,9 @@
 export const MAX_COMPRESSED_PHOTO_BYTES = 5 * 1024 * 1024; // 5 MB cap
+/** Stay safely under Cloudflare D1's 1 MB bound-parameter limit when storing photo blobs in D1. */
+export const MAX_D1_PHOTO_BYTES = 900 * 1024;
+const DEFAULT_MAX_DIMENSION = 1600;
+const FALLBACK_DIMENSIONS = [1000, 720] as const;
+const MAX_REDIRECTS = 3;
 
 export type VerifiedImageMime = 'image/jpeg' | 'image/png' | 'image/webp';
 
@@ -75,7 +80,7 @@ export function isAllowedGooglePhotosMediaUrl(rawUrl: string): boolean {
 export async function fetchGooglePhotosMediaBytes(
   baseUrl: string,
   accessToken: string,
-  maxDimension = 1600,
+  maxDimension = DEFAULT_MAX_DIMENSION,
 ): Promise<{ bytes: Uint8Array; mimeType: VerifiedImageMime }> {
   // Append Google Photos resize parameters so we pull web-sized bytes directly instead of 10MB originals.
   const targetUrl = `${baseUrl}=w${maxDimension}-h${maxDimension}`;
@@ -86,7 +91,7 @@ export async function fetchGooglePhotosMediaBytes(
   let currentUrl = targetUrl;
   let redirects = 0;
 
-  while (redirects <= 3) {
+  while (redirects <= MAX_REDIRECTS) {
     const res = await fetch(currentUrl, {
       headers: { Authorization: `Bearer ${accessToken}` },
       redirect: 'manual',
@@ -107,8 +112,15 @@ export async function fetchGooglePhotosMediaBytes(
     }
 
     const buf = await res.arrayBuffer();
-    if (buf.byteLength === 0 || buf.byteLength > MAX_COMPRESSED_PHOTO_BYTES) {
-      throw new Error('Fetched photo exceeded size limit');
+    if (buf.byteLength === 0) {
+      throw new Error('Fetched photo is empty');
+    }
+    if (buf.byteLength > MAX_D1_PHOTO_BYTES) {
+      const nextDimension = FALLBACK_DIMENSIONS.find((dim) => dim < maxDimension);
+      if (nextDimension !== undefined) {
+        return fetchGooglePhotosMediaBytes(baseUrl, accessToken, nextDimension);
+      }
+      throw new Error(`Fetched photo exceeded D1 size limit (${MAX_D1_PHOTO_BYTES} bytes)`);
     }
     const bytes = new Uint8Array(buf);
     const mimeType = detectVerifiedImageMime(bytes);

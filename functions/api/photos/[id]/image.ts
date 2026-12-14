@@ -25,8 +25,18 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
          OR EXISTS (
            SELECT 1
            FROM shared_trip_photos stp
-           JOIN trip_group_members tgm ON tgm.trip_group_id = stp.trip_group_id
-           WHERE stp.photo_id = p.id AND tgm.user_id = ?
+           JOIN trip_group_members viewer_m
+             ON viewer_m.trip_group_id = stp.trip_group_id
+            AND viewer_m.user_id = ?
+           JOIN trip_group_members owner_m
+             ON owner_m.trip_group_id = stp.trip_group_id
+            AND owner_m.user_id = p.user_id
+           JOIN friendships f
+             ON f.status = 'accepted'
+            AND ((f.requester_id = viewer_m.user_id AND f.addressee_id = p.user_id)
+              OR (f.requester_id = p.user_id AND f.addressee_id = viewer_m.user_id))
+           WHERE stp.photo_id = p.id
+             AND stp.owner_user_id = p.user_id
          )
        )`,
   )

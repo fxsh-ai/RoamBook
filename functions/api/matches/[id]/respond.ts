@@ -8,10 +8,22 @@ import {
   verifySameOrigin,
 } from '../../_lib/http.ts';
 
+const MATCH_STATUS = {
+  pending: 'pending',
+  accepted: 'accepted',
+  declined: 'declined',
+} as const;
+const DECISION = {
+  accept: 'accept',
+  decline: 'decline',
+} as const;
+const FRIENDSHIP_STATUS_ACCEPTED = 'accepted';
+const MAX_SELECTED_PHOTOS = 2000;
+
 const RespondMatchSchema = z.object({
-  decision: z.enum(['accept', 'decline']),
+  decision: z.enum([DECISION.accept, DECISION.decline]),
   /** Explicit list of photo IDs the user agreed to share from their trip. Never auto-populated server-side. */
-  selectedPhotoIds: z.array(z.string().uuid()).max(2000).default([]),
+  selectedPhotoIds: z.array(z.string().uuid()).max(MAX_SELECTED_PHOTOS).default([]),
 });
 
 export const onRequestPost: PagesFunction<AppContext['env']> = async ({
@@ -43,18 +55,41 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
     }>();
 
   if (!match) return errorResponse('Trip match request not found', 404);
+  if (match.status !== MATCH_STATUS.pending) {
+    return errorResponse('Trip match request is no longer pending', 409);
+  }
+
+  const friendship = await env.DB.prepare(
+    `SELECT id FROM friendships
+     WHERE status = ?
+       AND ((requester_id = ? AND addressee_id = ?)
+         OR (requester_id = ? AND addressee_id = ?))
+     LIMIT 1`,
+  )
+    .bind(
+      FRIENDSHIP_STATUS_ACCEPTED,
+      match.requester_user_id,
+      match.target_user_id,
+      match.target_user_id,
+      match.requester_user_id,
+    )
+    .first<{ id: string }>();
+
+  if (!friendship) {
+    return errorResponse('An accepted friendship is required to respond to a trip match', 403);
+  }
 
   const body = await readJsonBody(request, RespondMatchSchema);
   if (!body.ok) return body.response;
 
   const now = Date.now();
-  if (body.data.decision === 'decline') {
+  if (body.data.decision === DECISION.decline) {
     await env.DB.prepare(
-      `UPDATE trip_match_requests SET status = 'declined', updated_at = ? WHERE id = ?`,
+      `UPDATE trip_match_requests SET status = ?, updated_at = ? WHERE id = ? AND status = ?`,
     )
-      .bind(now, matchId)
+      .bind(MATCH_STATUS.declined, now, matchId, MATCH_STATUS.pending)
       .run();
-    return jsonResponse({ matchId, status: 'declined', sharedPhotoCount: 0 });
+    return jsonResponse({ matchId, status: MATCH_STATUS.declined, sharedPhotoCount: 0 });
   }
 
   const myTripId =
@@ -70,15 +105,34 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
       ? match.target_trip_id
       : match.requester_trip_id;
 
-  // Reuse an existing trip_group if either trip is already part of one (supports 3+ friends on one trip).
+  // Never reuse a group that includes any third user: photos shared in another pair stay private.
   let tripGroupId = match.trip_group_id;
-  if (!tripGroupId) {
-    const existingGroup = await env.DB.prepare(
-      `SELECT trip_group_id FROM trip_group_members WHERE trip_id IN (?, ?) LIMIT 1`,
+  if (tripGroupId) {
+    const thirdMember = await env.DB.prepare(
+      `SELECT user_id FROM trip_group_members
+       WHERE trip_group_id = ? AND user_id NOT IN (?, ?)
+       LIMIT 1`,
     )
-      .bind(myTripId, friendTripId)
+      .bind(tripGroupId, session.userId, friendUserId)
+      .first<{ user_id: string }>();
+    if (thirdMember) tripGroupId = null;
+  }
+
+  if (!tripGroupId) {
+    const existingPairGroup = await env.DB.prepare(
+      `SELECT tgm.trip_group_id
+       FROM trip_group_members tgm
+       WHERE tgm.trip_id IN (?, ?)
+         AND NOT EXISTS (
+           SELECT 1 FROM trip_group_members other
+           WHERE other.trip_group_id = tgm.trip_group_id
+             AND other.user_id NOT IN (?, ?)
+         )
+       LIMIT 1`,
+    )
+      .bind(myTripId, friendTripId, session.userId, friendUserId)
       .first<{ trip_group_id: string }>();
-    tripGroupId = existingGroup?.trip_group_id ?? null;
+    tripGroupId = existingPairGroup?.trip_group_id ?? null;
   }
 
   if (!tripGroupId) {
@@ -152,16 +206,16 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
 
   await env.DB.prepare(
     `UPDATE trip_match_requests
-     SET status = 'accepted', trip_group_id = ?, updated_at = ?
-     WHERE id = ?`,
+     SET status = ?, trip_group_id = ?, updated_at = ?
+     WHERE id = ? AND status = ?`,
   )
-    .bind(tripGroupId, now, matchId)
+    .bind(MATCH_STATUS.accepted, tripGroupId, now, matchId, MATCH_STATUS.pending)
     .run();
 
   return jsonResponse({
     matchId,
     tripGroupId,
-    status: 'accepted',
+    status: MATCH_STATUS.accepted,
     sharedPhotoCount: sharedCount,
   });
 };

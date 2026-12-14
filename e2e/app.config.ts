@@ -1,5 +1,6 @@
 import { defineApp, type AppConfig } from './support/appConfig';
 import { demoApp } from './fixtures/demo-app/demoApp.config';
+import { serveRoambookApi } from './fixtures/roambookApi';
 
 /**
  * The one file an app edits to point the kit's rendered audits at itself:
@@ -34,6 +35,7 @@ export const appConfig: AppConfig = defineApp({
   name: 'roambook',
   baseURL: process.env.BASE_URL ?? 'http://localhost:5173',
   startPath: '/',
+  serve: serveRoambookApi,
   scope: '#root',
   nav: {
     selector: '.app-tabs [role="tablist"]',
@@ -44,6 +46,16 @@ export const appConfig: AppConfig = defineApp({
     { name: 'map with a trip card', path: '/?at=kyoto', root: '.trip-card', skip: { navClearance: 'the card sits above the nav on purpose' } },
     { name: 'trips', path: '/', root: '.page', navTab: 'Trips', covers: ['TripsPage'], skip: { fit: 'a year-by-year list scrolls by design' } },
     { name: 'friends', path: '/', root: '.page', navTab: 'Friends', covers: ['FriendsPage'] },
+    {
+      name: 'add trip sheet',
+      path: '/',
+      root: '.add-trip',
+      covers: ['AddTripSheet'],
+      open: async (page) => {
+        await page.getByRole('button', { name: 'Add a trip' }).click();
+      },
+      skip: { navClearance: 'a sheet covers the nav' },
+    },
     {
       name: 'trip',
       path: '/?trip=kyoto',

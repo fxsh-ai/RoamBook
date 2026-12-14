@@ -1,12 +1,13 @@
 /**
- * Recolors the OpenFreeMap Positron basemap from the --map-* tokens in brand.css, so the map follows the
- * app theme. Tokens are oklch inside light-dark(); WebGL needs sRGB, so each is resolved by painting it.
+ * Styles the OpenFreeMap Bright 2D basemap in a crisp Google Maps-like cartographic style.
+ * Light mode preserves Bright's native road, highway shield, park, water, and building hierarchy
+ * while normalizing labels to English; dark mode recolors layers from --map-* tokens in brand.css.
  */
 import type { ExpressionSpecification, Map as MapLibreMap } from 'maplibre-gl';
 
 type PaintProperty = Parameters<MapLibreMap['setPaintProperty']>[1];
 
-export const BASEMAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
+export const BASEMAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/bright';
 
 const MAP_TOKENS = ['land', 'water', 'park', 'ice', 'road', 'road-major', 'boundary', 'label', 'label-halo'] as const;
 type MapToken = (typeof MAP_TOKENS)[number];
@@ -40,32 +41,52 @@ export function readMapPalette(host: HTMLElement): MapPalette {
   return palette;
 }
 
+/** True when the document is currently rendering in dark color scheme. */
+export function isDarkColorScheme(): boolean {
+  const attr = document.documentElement.dataset.theme;
+  if (attr === 'dark') return true;
+  if (attr === 'light') return false;
+  return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
 type Paint = [property: string, token: MapToken];
 
-/** Layer id prefix to the paint properties it takes from the palette. First match wins. */
-const LAYER_RULES: [prefix: string, paints: Paint[]][] = [
+/** Dark-mode layer recoloring rules. First match wins. */
+const DARK_LAYER_RULES: [prefix: string, paints: Paint[]][] = [
   ['background', [['background-color', 'land']]],
+  ['landuse', [['fill-color', 'land']]],
+  ['landcover-sand', [['fill-color', 'land']]],
   ['water_name', [['text-color', 'label'], ['text-halo-color', 'label-halo']]],
   ['waterway_line_label', [['text-color', 'label'], ['text-halo-color', 'label-halo']]],
   ['water', [['fill-color', 'water']]],
   ['waterway', [['line-color', 'water']]],
   ['park', [['fill-color', 'park']]],
-  ['landcover_wood', [['fill-color', 'park']]],
-  ['landcover_ice', [['fill-color', 'ice']]],
-  ['landcover_glacier', [['fill-color', 'ice']]],
+  ['landcover-wood', [['fill-color', 'park']]],
+  ['landcover-grass', [['fill-color', 'park']]],
+  ['landcover-glacier', [['fill-color', 'ice']]],
+  ['landcover-ice', [['fill-color', 'ice']]],
+  ['building', [['fill-color', 'boundary']]],
   ['boundary', [['line-color', 'boundary']]],
-  ['highway_major', [['line-color', 'road-major']]],
-  ['highway_motorway', [['line-color', 'road-major']]],
-  ['highway', [['line-color', 'road']]],
-  ['road', [['line-color', 'road']]],
+  ['aeroway-area', [['fill-color', 'land']]],
+  ['aeroway', [['line-color', 'road']]],
+  ['highway-motorway', [['line-color', 'road-major']]],
+  ['highway-trunk', [['line-color', 'road-major']]],
+  ['highway-primary', [['line-color', 'road-major']]],
+  ['bridge-motorway', [['line-color', 'road-major']]],
+  ['bridge-trunk', [['line-color', 'road-major']]],
+  ['tunnel-motorway', [['line-color', 'road-major']]],
+  ['tunnel-trunk', [['line-color', 'road-major']]],
+  ['highway-area', [['fill-color', 'road']]],
+  ['highway', [['line-color', 'road'], ['text-color', 'label'], ['text-halo-color', 'label-halo']]],
+  ['road', [['line-color', 'road'], ['text-color', 'label'], ['text-halo-color', 'label-halo']]],
   ['tunnel', [['line-color', 'road']]],
   ['bridge', [['line-color', 'road']]],
+  ['railway', [['line-color', 'boundary']]],
+  ['ferry', [['line-color', 'boundary']]],
   ['label', [['text-color', 'label'], ['text-halo-color', 'label-halo']]],
   ['airport', [['text-color', 'label'], ['text-halo-color', 'label-halo']]],
+  ['poi', [['text-color', 'label'], ['text-halo-color', 'label-halo']]],
 ];
-
-/** Detail that competes with the photo pins and adds nothing to a travel map. */
-const HIDDEN_PREFIXES = ['landuse_residential', 'building', 'aeroway', 'railway', 'highway-shield', 'road_shield', 'highway-name', 'highway_path', 'highway_minor', 'label_other', 'label_village'];
 
 /** `text-color` belongs to symbol layers; every other paint prefix is its layer type. */
 function layerTypeFor(paintPrefix: string): string {
@@ -73,20 +94,22 @@ function layerTypeFor(paintPrefix: string): string {
 }
 
 /** One readable name per place. The base style stacks the Latin and local scripts on two lines. */
-const ENGLISH_NAME: ExpressionSpecification = ['coalesce', ['get', 'name_en'], ['get', 'name:latin'], ['get', 'name']];
+const ENGLISH_NAME: ExpressionSpecification = ['coalesce', ['get', 'name:en'], ['get', 'name_en'], ['get', 'name:latin'], ['get', 'name']];
 
-export function applyMapPalette(map: MapLibreMap, palette: MapPalette): void {
+export function applyMapPalette(map: MapLibreMap, palette: MapPalette, dark: boolean): void {
   const style = map.getStyle();
   for (const layer of style.layers) {
     const id = layer.id;
-    if (HIDDEN_PREFIXES.some((prefix) => id.startsWith(prefix))) {
+    // Keep the map strictly flat 2D.
+    if (layer.type === 'fill-extrusion') {
       map.setLayoutProperty(id, 'visibility', 'none');
       continue;
     }
     if (layer.type === 'symbol' && JSON.stringify(layer.layout?.['text-field'] ?? '').includes('name')) {
       map.setLayoutProperty(id, 'text-field', ENGLISH_NAME);
     }
-    const rule = LAYER_RULES.find(([prefix]) => id.startsWith(prefix));
+    if (!dark) continue;
+    const rule = DARK_LAYER_RULES.find(([prefix]) => id.startsWith(prefix));
     if (!rule) continue;
     for (const [property, token] of rule[1]) {
       const kind = property.slice(0, property.indexOf('-'));

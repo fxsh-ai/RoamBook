@@ -1,17 +1,24 @@
 /**
- * The home screen map: a globe of trips, each pinned by its own cover photo. Nearby pins merge into a
- * stack; selecting a pin fans out three of its photos above it. Markers are MapLibre DOM markers whose
- * content React renders through portals, so pins are real buttons with focus and keyboard support.
+ * The home screen map: a flat 2D Google Maps-style Mercator map of trips, each pinned by its cover
+ * photo. Nearby pins merge into a stack; selecting a pin fans out three of its photos above it.
+ * Markers are MapLibre DOM markers whose content React renders through portals, so pins are real
+ * buttons with focus and keyboard support.
  */
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { LngLatBounds, Map as MapLibreMap, Marker } from 'maplibre-gl';
+import { LngLatBounds, Map as MapLibreMap, Marker, setWorkerUrl } from 'maplibre-gl';
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { AnimatePresence, motion } from 'motion/react';
+import { MapPin, Minus, Plus } from '../icons';
+import { IconButton } from '../components/common/IconButton';
 import { springs } from '../animations/motion';
-import { formatTripDates, photoUrl, type Trip } from '../domain/trips';
-import { applyMapPalette, BASEMAP_STYLE_URL, readMapPalette } from './mapTheme';
-import { groupingKey, groupPins, isFarSide, type PinGroup } from './clusterPins';
+import { formatTripDates, hasCoordinates, photoUrl, type LocatedTrip, type Trip } from '../domain/trips';
+import { applyMapPalette, BASEMAP_STYLE_URL, isDarkColorScheme, readMapPalette } from './mapTheme';
+import { groupingKey, groupPins, type PinGroup } from './clusterPins';
+
+// Bind MapLibre 6's worker explicitly to the Vite-emitted asset URL so production builds never 404.
+setWorkerUrl(maplibreWorkerUrl);
 
 /** Pins closer than this (px) merge; a little over one pin width so stacks never touch. */
 const MERGE_RADIUS_PX = 60;
@@ -21,12 +28,16 @@ const FAN_PHOTO_PX = 92;
 const LONG_PRESS_MS = 420;
 /** A finger that moves this far is panning the map, not pressing the pin. */
 const PRESS_SLOP_PX = 8;
-/** Opens over the Atlantic, where the Americas, Europe and Africa share one face of the globe. */
-const WORLD_VIEW = { center: [-38, 24] as [number, number], zoom: 1.15 };
-const WORLD_VIEW_WIDE_ZOOM = 1.75;
+/** Flat 2D Mercator world framing. */
+const WORLD_VIEW = { center: [10, 22] as [number, number], zoom: 1.5 };
+const WORLD_VIEW_WIDE_ZOOM = 2.2;
+const MIN_MAP_ZOOM = 1.2;
+const MAX_MAP_ZOOM = 18;
 const WIDE_QUERY = '(min-width: 900px)';
-const SELECTED_ZOOM = 4.2;
-const GROUP_FIT_MAX_ZOOM = 6;
+const SELECTED_ZOOM = 6;
+/** Room around the first all-trips framing for the header, tab bar and pin photos. */
+const FRAME_PADDING_PX = 96;
+const GROUP_FIT_MAX_ZOOM = 8;
 const FLY_SPEED = 1.4;
 const MAX_FIT_PADDING_RATIO = 0.35;
 const ZERO_PADDING: CameraPadding = { top: 0, bottom: 0, left: 0, right: 0 };
@@ -59,10 +70,11 @@ export function TripMap({ trips, selectedId, onSelect, onPeek, padding, resetTok
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef(new Map<string, { marker: Marker; host: HTMLElement }>());
   const [hosts, setHosts] = useState<{ key: string; group: PinGroup; host: HTMLElement }[]>([]);
-  const tripsById = new Map(trips.map((t) => [t.id, t]));
+  const locatedTrips = useMemo(() => trips.filter(hasCoordinates), [trips]);
+  const tripsById = useMemo(() => new Map<string, LocatedTrip>(locatedTrips.map((t) => [t.id, t])), [locatedTrips]);
 
   // Latest values for the long-lived map callbacks, without rebuilding the map.
-  const tripsRef = useRef(trips);
+  const tripsRef = useRef<readonly LocatedTrip[]>(locatedTrips);
   const onSelectRef = useRef(onSelect);
   const regroupRef = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -70,9 +82,9 @@ export function TripMap({ trips, selectedId, onSelect, onPeek, padding, resetTok
   });
 
   useEffect(() => {
-    tripsRef.current = trips;
+    tripsRef.current = locatedTrips;
     regroupRef.current?.();
-  }, [trips]);
+  }, [locatedTrips]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -82,8 +94,10 @@ export function TripMap({ trips, selectedId, onSelect, onPeek, padding, resetTok
       style: BASEMAP_STYLE_URL,
       center: WORLD_VIEW.center,
       zoom: worldZoom(),
+      minZoom: MIN_MAP_ZOOM,
+      maxZoom: MAX_MAP_ZOOM,
       attributionControl: { compact: true },
-      renderWorldCopies: false,
+      renderWorldCopies: true,
       maxPitch: 0,
       dragRotate: false,
       pitchWithRotate: false,
@@ -93,21 +107,23 @@ export function TripMap({ trips, selectedId, onSelect, onPeek, padding, resetTok
     mapRef.current = map;
     const markers = markersRef.current;
 
-    const recolor = () => {
-      if (map.isStyleLoaded()) applyMapPalette(map, readMapPalette(container));
+    let appliedDark = isDarkColorScheme();
+    const syncTheme = () => {
+      const dark = isDarkColorScheme();
+      if (dark === appliedDark) return;
+      appliedDark = dark;
+      map.setStyle(BASEMAP_STYLE_URL);
     };
     map.on('style.load', () => {
-      map.setProjection({ type: 'globe' });
-      applyMapPalette(map, readMapPalette(container));
+      appliedDark = isDarkColorScheme();
+      applyMapPalette(map, readMapPalette(container), appliedDark);
     });
 
     let lastKey = '';
     const regroup = () => {
-      const center = map.getCenter();
       const points = tripsRef.current.map((trip) => ({
         id: trip.id,
         ...map.project([trip.lng, trip.lat]),
-        farSide: isFarSide(center, trip),
       }));
       const groups = groupPins(points, MERGE_RADIUS_PX);
       const key = groupingKey(groups);
@@ -127,7 +143,6 @@ export function TripMap({ trips, selectedId, onSelect, onPeek, padding, resetTok
           const marker = new Marker({
             element: host,
             anchor: 'bottom',
-            opacityWhenCovered: '0',
           })
             .setLngLat([lead.lng, lead.lat])
             .addTo(map);
@@ -149,10 +164,9 @@ export function TripMap({ trips, selectedId, onSelect, onPeek, padding, resetTok
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(regroup);
     };
-    map.on('load', () => {
-      regroupRef.current = regroup;
-      regroup();
-    });
+    regroupRef.current = regroup;
+    regroup();
+    map.on('load', regroup);
     map.on('zoom', scheduleRegroup);
     map.on('moveend', regroup);
     map.on('click', (event) => {
@@ -160,23 +174,37 @@ export function TripMap({ trips, selectedId, onSelect, onPeek, padding, resetTok
       onSelectRef.current(null);
     });
 
-    // The theme can flip from the OS or the app; both land on <html data-theme>.
-    const themeObserver = new MutationObserver(recolor);
+    // The theme can flip from the OS or the app; both land on <html data-theme> or matchMedia.
+    const themeObserver = new MutationObserver(syncTheme);
     themeObserver.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ['data-theme'],
     });
+    const darkMedia = window.matchMedia('(prefers-color-scheme: dark)');
+    darkMedia.addEventListener('change', syncTheme);
 
     return () => {
       regroupRef.current = null;
       cancelAnimationFrame(frame);
       themeObserver.disconnect();
+      darkMedia.removeEventListener('change', syncTheme);
       for (const entry of markers.values()) entry.marker.remove();
       markers.clear();
       map.remove();
       mapRef.current = null;
     };
   }, []);
+
+  // Frame every trip once, the first time they arrive, so none start off screen.
+  const framedRef = useRef(false);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || framedRef.current || locatedTrips.length === 0) return;
+    framedRef.current = true;
+    const bounds = new LngLatBounds();
+    for (const trip of locatedTrips) bounds.extend([trip.lng, trip.lat]);
+    map.fitBounds(bounds, { padding: FRAME_PADDING_PX, maxZoom: SELECTED_ZOOM, duration: 0 });
+  }, [locatedTrips]);
 
   // Fly to the selection, keeping it clear of whatever panel covers the map.
   const selected = selectedId ? tripsById.get(selectedId) : undefined;
@@ -251,6 +279,10 @@ export function TripMap({ trips, selectedId, onSelect, onPeek, padding, resetTok
   return (
     <>
       <div ref={containerRef} className="trip-map" role="region" aria-label="Map of your trips" />
+      <div className="map-zoom-controls" aria-label="Map zoom controls">
+        <IconButton variant="glass" label="Zoom in" icon={<Plus weight="bold" />} onClick={() => mapRef.current?.zoomIn()} />
+        <IconButton variant="glass" label="Zoom out" icon={<Minus weight="bold" />} onClick={() => mapRef.current?.zoomOut()} />
+      </div>
       {hosts.map(({ key, group, host }) => {
         const members = group.ids.map((id) => tripsById.get(id)).filter((t) => t !== undefined);
         const [lead] = members;
@@ -393,7 +425,11 @@ function TripPin({ trips, selected, selectedTrip, onActivate, onPeek }: TripPinP
             draggable={false}
             style={{ backgroundColor: cover.color }}
           />
-        ) : null}
+        ) : (
+          <span className="pin-photo pin-photo--placeholder shape-squircle--tile" aria-hidden="true">
+            <MapPin weight="fill" size={22} />
+          </span>
+        )}
         <span className="pin-count" aria-hidden="true">
           {isStack ? trips.length : lead.photos.length}
         </span>

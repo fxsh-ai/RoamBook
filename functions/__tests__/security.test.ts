@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseCookie } from '../api/_lib/auth.ts';
 import type { Env } from '../api/_lib/env.ts';
 import { verifySameOrigin } from '../api/_lib/http.ts';
 import {
+  MAX_D1_PHOTO_BYTES,
   detectVerifiedImageMime,
+  fetchGooglePhotosMediaBytes,
   isAllowedGooglePhotosMediaUrl,
 } from '../api/_lib/uploadValidation.ts';
 
@@ -75,5 +77,59 @@ describe('CSRF same-origin enforcement and cookie parsing', () => {
   it('extracts named cookie accurately', () => {
     expect(parseCookie('a=1; roambook_session=tok%2F123; b=2', 'roambook_session')).toBe('tok/123');
     expect(parseCookie('a=1', 'roambook_session')).toBeNull();
+  });
+});
+
+describe('fetchGooglePhotosMediaBytes D1 size fallback', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function makeJpegPayload(byteLength: number): Uint8Array {
+    const buf = new Uint8Array(byteLength);
+    buf[0] = 0xff;
+    buf[1] = 0xd8;
+    buf[2] = 0xff;
+    buf[3] = 0xe0;
+    return buf;
+  }
+
+  it('falls back to smaller dimensions when fetched bytes exceed MAX_D1_PHOTO_BYTES', async () => {
+    const requestedUrls: string[] = [];
+    const oversizedFirst = makeJpegPayload(MAX_D1_PHOTO_BYTES + 100);
+    const fitsFallback = makeJpegPayload(2048);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        const body = url.includes('=w1600-h1600') ? oversizedFirst : fitsFallback;
+        return new Response(body, { status: 200 });
+      }),
+    );
+
+    const result = await fetchGooglePhotosMediaBytes(
+      'https://lh3.googleusercontent.com/lr/photo',
+      'token',
+    );
+    expect(requestedUrls).toEqual([
+      'https://lh3.googleusercontent.com/lr/photo=w1600-h1600',
+      'https://lh3.googleusercontent.com/lr/photo=w1000-h1000',
+    ]);
+    expect(result.mimeType).toBe('image/jpeg');
+    expect(result.bytes.byteLength).toBe(2048);
+  });
+
+  it('throws a clear error when even the smallest fallback still exceeds MAX_D1_PHOTO_BYTES', async () => {
+    const oversized = makeJpegPayload(MAX_D1_PHOTO_BYTES + 512);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(oversized, { status: 200 })),
+    );
+
+    await expect(
+      fetchGooglePhotosMediaBytes('https://lh3.googleusercontent.com/lr/photo', 'token'),
+    ).rejects.toThrow(/D1 size limit/i);
   });
 });

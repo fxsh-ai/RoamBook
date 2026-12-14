@@ -2,20 +2,27 @@
  * roambook shell: the trip map is always underneath; Trips and Friends cover it as tabs; a trip and a
  * photo open as layers above everything, each one history entry deep so back gestures close them.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type PointerEvent } from 'react';
 import { AnimatePresence } from 'motion/react';
-import { Compass, MapTrifold, SuitcaseRolling, UsersThree } from '../icons';
+import { Compass, MapTrifold, Plus, SignOut, SuitcaseRolling, UsersThree } from '../icons';
+import { Button } from '../components/common/Button';
 import { IconButton } from '../components/common/IconButton';
+import { Avatar } from '../components/display/Avatar';
+import { Banner } from '../components/display/Banner';
 import { BottomTabBar, TabPanel } from '../components/navigation/Tabs';
+import { Menu } from '../components/overlays/Menu';
 import { useToast } from '../components/overlays/Toast';
-import { DEMO_FRIENDS, DEMO_MATCH, DEMO_TRIPS } from '../demo/demoTrips';
-import { sortTrips, TRIP_STATUS, tripStats, type Trip } from '../domain/trips';
+import { addFriend, logout, respondToFriendRequest, respondToMatch, updateTrip, type PendingMatchRecord } from '../api/client';
+import { sortTrips, TRIP_STATUS, tripStats } from '../domain/trips';
 import { TripMap, type CameraPadding } from '../map/TripMap';
-import { FriendsPage, type TripMatch } from '../pages/FriendsPage';
+import { AddTripSheet } from '../pages/AddTripSheet';
+import { FriendsPage, DECISION, type Decision } from '../pages/FriendsPage';
+import { authErrorMessage, ConnectPhotosCard, SignInCard } from '../pages/MapPrompts';
 import { PhotoPeek, TripCard } from '../pages/MapOverlays';
 import { PhotoViewer } from '../pages/PhotoViewer';
 import { TripPage } from '../pages/TripPage';
 import { TripsPage } from '../pages/TripsPage';
+import { ACCOUNT_STATUS, useAccount } from './useAccount';
 import { HISTORY_MODE, useLayerRoute } from './useLayerRoute';
 import { useMediaQuery } from './useMediaQuery';
 
@@ -36,14 +43,40 @@ const WIDE_QUERY = '(min-width: 900px)';
 /** Map area the floating UI covers, so the camera centers selections in the clear part. */
 const PHONE_PADDING: CameraPadding = { top: 240, bottom: 360, left: 24, right: 24 };
 const WIDE_PADDING: CameraPadding = { top: 220, bottom: 120, left: 460, right: 80 };
+const AUTH_ERROR_PARAM = 'auth_error';
+const DISMISSED_STATUS = 'dismissed' as const;
+
+/** Reads the OAuth callback's error code purely so StrictMode double-init keeps it. */
+function readAuthError(): string | null {
+  const code = new URL(window.location.href).searchParams.get(AUTH_ERROR_PARAM);
+  return authErrorMessage(code);
+}
+
+/** Menu triggers open on pointer down, which stops :active, so the kit's held-press class stands in. */
+const HELD_PRESS_CLASS = 'is-pressed-held';
+const releasePress = (event: PointerEvent<HTMLElement>) => event.currentTarget.classList.remove(HELD_PRESS_CLASS);
+const HELD_PRESS = {
+  onPointerDown: (event: PointerEvent<HTMLElement>) => event.currentTarget.classList.add(HELD_PRESS_CLASS),
+  onPointerUp: releasePress,
+  onPointerCancel: releasePress,
+  onPointerLeave: releasePress,
+};
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export function App() {
   const [tab, setTab] = useState<Tab>(TABS.map);
-  const [trips, setTrips] = useState<Trip[]>(DEMO_TRIPS);
-  const [match, setMatch] = useState<TripMatch | null>(() => {
-    const trip = DEMO_TRIPS.find((t) => t.id === DEMO_MATCH.tripId);
-    return trip ? { ...DEMO_MATCH, trip } : null;
-  });
+  const account = useAccount();
+  const { trips, setTrips, reload } = account;
+  const [authError] = useState(readAuthError);
+  const [adding, setAdding] = useState(false);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has(AUTH_ERROR_PARAM)) return;
+    url.searchParams.delete(AUTH_ERROR_PARAM);
+    window.history.replaceState(window.history.state, '', url);
+  }, []);
   const [peekId, setPeekId] = useState<string | null>(null);
   const [resetToken, setResetToken] = useState(0);
   const { route, write, back } = useLayerRoute();
@@ -112,13 +145,72 @@ export function App() {
     }
   };
 
-  const setStatus = (id: string, keep: boolean) => {
+  const setStatus = async (id: string, keep: boolean) => {
     setTrips((all) => (keep ? all.map((t) => (t.id === id ? { ...t, status: TRIP_STATUS.confirmed } : t)) : all.filter((t) => t.id !== id)));
-    toast.add({ title: keep ? 'Added to your trips' : 'Removed from trips', type: keep ? 'success' : undefined });
+    try {
+      const result = await updateTrip(id, { status: keep ? TRIP_STATUS.confirmed : DISMISSED_STATUS });
+      if (result.promotedSiblingIds.length > 0) {
+        const promoted = new Set(result.promotedSiblingIds);
+        setTrips((all) => all.map((t) => (promoted.has(t.id) ? { ...t, status: TRIP_STATUS.confirmed } : t)));
+      }
+      toast.add({ title: keep ? 'Added to your trips' : 'Removed from trips', type: keep ? 'success' : undefined });
+    } catch (error: unknown) {
+      toast.add({ title: 'Could not save that change', description: errorText(error), type: 'error' });
+      await reload();
+    }
   };
 
-  const friends = Object.values(DEMO_FRIENDS);
+  const onImported = (tripId: string, importedCount: number) => {
+    setAdding(false);
+    toast.add({ title: `Imported ${importedCount} ${importedCount === 1 ? 'photo' : 'photos'}`, type: 'success' });
+    void reload().then(() => {
+      setTab(TABS.map);
+      write({ selected: tripId, trip: null, photo: null }, HISTORY_MODE.push);
+    });
+  };
+
+  const signOut = async () => {
+    try {
+      await logout();
+    } catch (error: unknown) {
+      toast.add({ title: 'Could not sign out', description: errorText(error), type: 'error' });
+    }
+    await reload();
+  };
+
+  const onAddFriend = async (email: string) => {
+    await addFriend(email);
+    toast.add({ title: 'Friend request sent', type: 'success' });
+    await reload();
+  };
+
+  const onRespondFriend = async (friendshipId: string, decision: Decision) => {
+    try {
+      await respondToFriendRequest(friendshipId, decision);
+      await reload();
+    } catch (error: unknown) {
+      toast.add({ title: 'Could not answer that request', description: errorText(error), type: 'error' });
+    }
+  };
+
+  // Consent: only an explicit Share tap sends photo ids, and only the ones the card listed.
+  const onRespondMatch = async (match: PendingMatchRecord, decision: Decision) => {
+    try {
+      const photoIds = decision === DECISION.accept ? match.shareProposal.withFriendIds : [];
+      await respondToMatch(match.matchId, decision, photoIds);
+      if (decision === DECISION.accept) {
+        toast.add({ title: photoIds.length > 0 ? `Shared with ${match.friendName}` : `Linked with ${match.friendName}`, type: 'success' });
+      }
+      await reload();
+    } catch (error: unknown) {
+      toast.add({ title: 'Could not save your answer', description: errorText(error), type: 'error' });
+    }
+  };
+
+  const user = account.auth?.user ?? null;
+  const signInAvailable = Boolean(account.auth?.apiAvailable && account.auth.googleOAuthConfigured);
   const position = { index: Math.max(0, ordered.findIndex((t) => t.id === selected?.id)), count: ordered.length };
+  const viewingPhoto = Boolean(openTrip && route.photo !== null && openTrip.photos.length > 0);
 
   return (
     <div className="app" data-tab={tab}>
@@ -141,11 +233,46 @@ export function App() {
             </span>
           </div>
           <IconButton variant="glass" label="Show the whole world" icon={<Compass />} onClick={() => setResetToken((n) => n + 1)} />
+          {user ? (
+            <>
+              <IconButton variant="glass" label="Add a trip" icon={<Plus />} onClick={() => setAdding(true)} />
+              <Menu.Root>
+                <Menu.Trigger
+                  {...HELD_PRESS}
+                  render={<IconButton variant="glass" label={`Account: ${user.name}`} icon={<Avatar name={user.name} src={user.avatarUrl ?? undefined} size="sm" />} />}
+                />
+                <Menu.Content align="end">
+                  <Menu.Item icon={<SignOut />} onClick={() => void signOut()}>
+                    Sign out
+                  </Menu.Item>
+                </Menu.Content>
+              </Menu.Root>
+            </>
+          ) : null}
         </header>
 
         <BottomTabBar items={TAB_ITEMS} value={tab} onValueChange={setTab} label="Sections" className="app-tabs">
           <TabPanel value={TABS.map} className="app-panel app-panel--map">
             <AnimatePresence>
+              {account.status === ACCOUNT_STATUS.signedOut ? <SignInCard key="sign-in" signInAvailable={signInAvailable} error={authError} /> : null}
+              {account.status === ACCOUNT_STATUS.ready && confirmed.length === 0 && !selected ? (
+                <ConnectPhotosCard key="connect" onConnect={() => setAdding(true)} />
+              ) : null}
+              {account.status === ACCOUNT_STATUS.failed ? (
+                <div key="failed" className="trip-card-slot onboard-slot">
+                  <Banner
+                    tone="danger"
+                    title="Could not load your trips"
+                    action={
+                      <Button size="sm" variant="secondary" onClick={() => void reload()}>
+                        Try again
+                      </Button>
+                    }
+                  >
+                    {account.error}
+                  </Banner>
+                </div>
+              ) : null}
               {selected && !openTrip ? (
                 <TripCard
                   key="card"
@@ -160,15 +287,18 @@ export function App() {
             </AnimatePresence>
           </TabPanel>
           <TabPanel value={TABS.trips} className="app-panel app-panel--page">
-            <TripsPage trips={trips} onOpenTrip={showTrip} onKeepTrip={(id) => setStatus(id, true)} onDismissTrip={(id) => setStatus(id, false)} />
+            <TripsPage trips={trips} onOpenTrip={showTrip} onKeepTrip={(id) => void setStatus(id, true)} onDismissTrip={(id) => void setStatus(id, false)} />
           </TabPanel>
           <TabPanel value={TABS.friends} className="app-panel app-panel--page">
             <FriendsPage
               trips={trips}
-              friends={friends}
-              match={match}
-              onReviewMatch={() => match && showTrip(match.trip.id)}
-              onDismissMatch={() => setMatch(null)}
+              friends={account.friends}
+              matches={account.matches}
+              matchesError={account.matchesError}
+              onRetryMatches={() => void reload()}
+              onAddFriend={onAddFriend}
+              onRespondFriend={onRespondFriend}
+              onRespondMatch={onRespondMatch}
               onOpenFriend={(id) => {
                 const latest = sortTrips(trips).find((t) => t.friends.some((f) => f.id === id));
                 if (latest) showTrip(latest.id);
@@ -179,9 +309,11 @@ export function App() {
         </BottomTabBar>
       </div>
 
+      <AddTripSheet open={adding} onOpenChange={setAdding} onImported={onImported} />
+
       <AnimatePresence>{peek ? <PhotoPeek key={peek.id} trip={peek} /> : null}</AnimatePresence>
 
-      <div className="app-layer" inert={route.photo !== null}>
+      <div className="app-layer" inert={viewingPhoto}>
         <AnimatePresence>
           {openTrip ? (
             <TripPage key={openTrip.id} trip={openTrip} onBack={back} onOpenPhoto={(index) => showPhoto(openTrip.id, index)} onShare={() => void share(openTrip.title, `?trip=${openTrip.id}`)} />
@@ -190,7 +322,7 @@ export function App() {
       </div>
 
       <AnimatePresence>
-        {openTrip && route.photo !== null ? (
+        {viewingPhoto && openTrip && route.photo !== null ? (
           <PhotoViewer
             key="viewer"
             trip={openTrip}
