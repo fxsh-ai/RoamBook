@@ -2,7 +2,7 @@ import type { HomeBase, LatLng } from './geo.ts';
 import { inferHomeBase } from './homeInference.ts';
 import {
   matchTakeoutMediaToSidecars,
-  parseJpegExif,
+  parseImageExif,
   parseTakeoutSidecarJson,
 } from './takeoutParser.ts';
 import {
@@ -21,6 +21,8 @@ const UNSUPPORTED_ARCHIVE_EXTENSIONS = /\.(tgz|tar(\.gz)?)$/i;
 const EXIF_HEADER_BYTES = 131_072;
 const MAX_EXTERNAL_ID_NAME_LEN = 180;
 const PROGRESS_REPORT_INTERVAL = 25;
+const EXIF_FALLBACK_EXTENSIONS = /\.(jpe?g|heic)$/i;
+const MAX_ZIP_EXIF_BYTES = 25_000_000;
 
 export class UnsupportedTakeoutArchiveError extends Error {
   readonly fileName: string;
@@ -228,9 +230,15 @@ export async function scanFolderForTrips(
       }
     }
 
-    if ((lat === null || takenAtMs === null) && /\.jpe?g$/i.test(mediaFile.name)) {
-      const headBuf = await mediaFile.slice(0, EXIF_HEADER_BYTES).arrayBuffer();
-      const exif = parseJpegExif(headBuf);
+    if (
+      (lat === null || takenAtMs === null) &&
+      EXIF_FALLBACK_EXTENSIONS.test(mediaFile.name) &&
+      mediaFile.size <= MAX_ZIP_EXIF_BYTES
+    ) {
+      const exifBuf = /\.heic$/i.test(mediaFile.name)
+        ? await mediaFile.arrayBuffer()
+        : await mediaFile.slice(0, EXIF_HEADER_BYTES).arrayBuffer();
+      const exif = parseImageExif(mediaFile.name, exifBuf);
       if (exif.lat !== null && exif.lng !== null && lat === null) {
         lat = exif.lat;
         lng = exif.lng;
@@ -273,6 +281,17 @@ export async function scanFolderForTrips(
 interface ZipEntryRef {
   zipFile: File;
   entry: ZipEntryInfo;
+}
+
+async function readZipEntryExif(fileName: string, mediaRef: ZipEntryRef) {
+  try {
+    const bytes = await extractZipEntryBytes(mediaRef.zipFile, mediaRef.entry);
+    const exifBuf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    return parseImageExif(fileName, exifBuf as ArrayBuffer);
+  } catch (err: unknown) {
+    if (!(err instanceof Error)) throw err;
+    return null;
+  }
 }
 
 function normalizeZipFiles(input: File | FileList | readonly File[]): File[] {
@@ -335,6 +354,7 @@ export async function scanTakeoutZipsForTrips(
   );
   const decoder = new TextDecoder('utf-8');
   const collector = createCollector();
+  let exifFallbackCount = 0;
 
   for (const [index, [mediaPath, mediaRef]] of mediaEntries.entries()) {
     const sidecarPath = sidecarMatches.get(mediaPath);
@@ -359,6 +379,24 @@ export async function scanTakeoutZipsForTrips(
     }
 
     const fileName = mediaPath.split('/').pop() ?? mediaPath;
+    if (
+      (lat === null || takenAtMs === null) &&
+      EXIF_FALLBACK_EXTENSIONS.test(fileName) &&
+      mediaRef.entry.uncompressedSize <= MAX_ZIP_EXIF_BYTES
+    ) {
+      const exif = await readZipEntryExif(fileName, mediaRef);
+      if (exif) {
+        if (exif.lat !== null && exif.lng !== null && lat === null) {
+          lat = exif.lat;
+          lng = exif.lng;
+          exifFallbackCount += 1;
+        }
+        if (exif.takenAtMs !== null && takenAtMs === null) {
+          takenAtMs = exif.takenAtMs;
+        }
+      }
+    }
+
     recordPhotoCandidate(collector, {
       fileName,
       takenAtMs,
@@ -383,7 +421,7 @@ export async function scanTakeoutZipsForTrips(
     mode: 'zip',
     totalImageFiles: mediaEntries.length,
     sidecarsMatched: sidecarMatches.size,
-    exifFallbackCount: 0,
+    exifFallbackCount,
     startedAt,
     collector,
     homeBases,

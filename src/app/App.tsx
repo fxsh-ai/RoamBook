@@ -123,6 +123,8 @@ export function App() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
+      // An open Base UI dialog or sheet handles its own Escape; TripPage/PhotoViewer also carry role="dialog".
+      if (document.querySelector('.ov-dialog-card:not([data-ending-style]), .ov-sheet:not([data-ending-style])')) return;
       if (route.photo !== null || route.trip || route.selected) back();
     };
     window.addEventListener('keydown', onKey);
@@ -168,6 +170,11 @@ export function App() {
     setAdding(false);
     toast.add({ title: summary.title, description: summary.description, type: 'success' });
     void reload().then(() => setTab(TABS.map));
+  };
+
+  const touchedUp = (summary: ImportSummary) => {
+    toast.add({ title: summary.title, description: summary.description, type: 'success' });
+    void reload();
   };
 
   const signOut = async () => {
@@ -236,13 +243,18 @@ export function App() {
           <IconButton variant="glass" label="Show the whole world" icon={<Compass />} onClick={() => setResetToken((n) => n + 1)} />
           {user ? (
             <>
-              <IconButton variant="glass" label="Import trips" icon={<Plus />} onClick={() => setAdding(true)} />
+              <Button variant="primary" size="sm" className="map-import-button" icon={<Plus weight="bold" />} onClick={() => setAdding(true)}>
+                Import
+              </Button>
               <Menu.Root>
                 <Menu.Trigger
                   {...HELD_PRESS}
                   render={<IconButton variant="glass" label={`Account: ${user.name}`} icon={<Avatar name={user.name} src={user.avatarUrl ?? undefined} size="sm" />} />}
                 />
                 <Menu.Content align="end">
+                  <Menu.Item icon={<Plus />} onClick={() => setAdding(true)}>
+                    Import or touch up
+                  </Menu.Item>
                   <Menu.Item icon={<SignOut />} onClick={() => void signOut()}>
                     Sign out
                   </Menu.Item>
@@ -288,7 +300,13 @@ export function App() {
             </AnimatePresence>
           </TabPanel>
           <TabPanel value={TABS.trips} className="app-panel app-panel--page">
-            <TripsPage trips={trips} onOpenTrip={showTrip} onKeepTrip={(id) => void setStatus(id, true)} onDismissTrip={(id) => void setStatus(id, false)} />
+            <TripsPage
+              trips={trips}
+              onOpenTrip={showTrip}
+              onKeepTrip={(id) => void setStatus(id, true)}
+              onDismissTrip={(id) => void setStatus(id, false)}
+              onImport={user ? () => setAdding(true) : undefined}
+            />
           </TabPanel>
           <TabPanel value={TABS.friends} className="app-panel app-panel--page">
             <FriendsPage
@@ -324,7 +342,9 @@ export function App() {
       <div className="app-layer" inert={viewingPhoto}>
         <AnimatePresence>
           {openTrip ? (
-            <TripPage key={openTrip.id} trip={openTrip} onBack={back} onOpenPhoto={(index) => showPhoto(openTrip.id, index)} onShare={() => void share(openTrip.title, `?trip=${openTrip.id}`)} />
+            <TripPage key={openTrip.id} trip={openTrip} onBack={back} onOpenPhoto={(index) => showPhoto(openTrip.id, index)} onShare={() => void share(openTrip.title, `?trip=${openTrip.id}`)}
+              onChanged={touchedUp}
+            />
           ) : null}
         </AnimatePresence>
       </div>

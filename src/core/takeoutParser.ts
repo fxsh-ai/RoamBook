@@ -129,12 +129,13 @@ export function deriveMediaNameFromSidecar(sidecarFileName: string): string | nu
     base = base.slice(0, -dupSuffix.length);
   }
 
-  // Strip `.supplemental-metadata` or any truncated prefix of `.supplemental-metadata` (e.g. `.suppl`, `.supplemental-m`).
+  // Strip `.supplemental-metadata` or any truncated prefix of `.supplemental-metadata`
+  // (including a bare trailing `.` when Takeout truncates right at the dot).
   const supplemental = '.supplemental-metadata';
   const lastDot = base.lastIndexOf('.');
   if (lastDot > 0) {
     const tail = base.slice(lastDot);
-    if (tail.length >= 2 && supplemental.startsWith(tail.toLowerCase())) {
+    if (tail.length >= 1 && supplemental.startsWith(tail.toLowerCase())) {
       base = base.slice(0, lastDot);
     }
   }
@@ -150,6 +151,12 @@ export function deriveMediaNameFromSidecar(sidecarFileName: string): string | nu
   return base;
 }
 
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|heic)$/i;
+
+function stripImageExtension(nameLower: string): string {
+  return nameLower.replace(IMAGE_EXT_RE, '');
+}
+
 /**
  * Matches media file paths to their corresponding Google Takeout JSON sidecar paths within the same folder.
  */
@@ -159,17 +166,32 @@ export function matchTakeoutMediaToSidecars(
 ): Map<string, string> {
   const byDirAndTarget = new Map<string, string>();
   const byDirAndTruncated = new Map<string, string>();
+  const byDirAndStem = new Map<string, string | null>();
 
   for (const sidecarPath of sidecarPaths) {
     const { dir, name } = splitDirAndName(sidecarPath);
     const derived = deriveMediaNameFromSidecar(name);
     if (!derived) continue;
-    const key = `${dir.toLowerCase()}/${derived.toLowerCase()}`;
+    const dirLower = dir.toLowerCase();
+    const derivedLower = derived.toLowerCase();
+    const key = `${dirLower}/${derivedLower}`;
     byDirAndTarget.set(key, sidecarPath);
 
+    // Track unambiguous same-folder stems (without image extension) so cross-extension edits
+    // like IMG_1234-edited.jpg still match IMG_1234.HEIC.supplemental-metadata.json.
+    const stem = stripImageExtension(derivedLower);
+    if (stem && stem !== derivedLower) {
+      const stemKey = `${dirLower}/${stem}`;
+      if (!byDirAndStem.has(stemKey)) {
+        byDirAndStem.set(stemKey, sidecarPath);
+      } else if (byDirAndStem.get(stemKey) !== sidecarPath) {
+        byDirAndStem.set(stemKey, null);
+      }
+    }
+
     // Takeout truncates long filenames at 46 chars before appending `.json` / `.supplemental-metadata.json`.
-    if (derived.length >= 40) {
-      const truncKey = `${dir.toLowerCase()}/${derived.slice(0, 40).toLowerCase()}`;
+    if (derivedLower.length >= 40) {
+      const truncKey = `${dirLower}/${derivedLower.slice(0, 40)}`;
       if (!byDirAndTruncated.has(truncKey)) {
         byDirAndTruncated.set(truncKey, sidecarPath);
       }
@@ -188,7 +210,7 @@ export function matchTakeoutMediaToSidecars(
       continue;
     }
 
-    // Handle `-edited` copies (e.g., IMG_1234-edited.JPG -> IMG_1234.JPG).
+    // Handle `-edited` copies (e.g., IMG_1234-edited.JPG -> IMG_1234.JPG or IMG_1234.HEIC).
     const unedited = nameLower.replace(/-edited(\.[^.]+)$/, '$1');
     if (unedited !== nameLower) {
       const editedMatch = byDirAndTarget.get(`${dirLower}/${unedited}`);
@@ -196,13 +218,20 @@ export function matchTakeoutMediaToSidecars(
         matched.set(mediaPath, editedMatch);
         continue;
       }
+      const uneditedStem = stripImageExtension(unedited);
+      const editedStemMatch = byDirAndStem.get(`${dirLower}/${uneditedStem}`);
+      if (editedStemMatch) {
+        matched.set(mediaPath, editedStemMatch);
+        continue;
+      }
     }
 
-    // Fallback: match without extension (some Takeout exports drop extension on truncated names).
+    // Fallback: match without extension (some Takeout exports drop extension on truncated names,
+    // or convert HEIC edits to JPG while keeping the HEIC sidecar).
     const dotIdx = nameLower.lastIndexOf('.');
     if (dotIdx > 0) {
       const noExt = nameLower.slice(0, dotIdx);
-      const noExtMatch = byDirAndTarget.get(`${dirLower}/${noExt}`);
+      const noExtMatch = byDirAndTarget.get(`${dirLower}/${noExt}`) ?? byDirAndStem.get(`${dirLower}/${noExt}`);
       if (noExtMatch) {
         matched.set(mediaPath, noExtMatch);
         continue;
@@ -264,60 +293,46 @@ function readIfdValueOffset(
   return tiffStart + view.getUint32(entryOffset + IFD_VALUE_OFFSET, littleEndian);
 }
 
-/**
- * Minimal zero-dependency JPEG APP1 EXIF parser for DateTimeOriginal and GPS coordinates.
- */
-export function parseJpegExif(buffer: ArrayBuffer): ParsedExifMetadata {
-  const empty: ParsedExifMetadata = { takenAtMs: null, lat: null, lng: null };
-  if (buffer.byteLength < 12) return empty;
-  const view = new DataView(buffer);
+const EMPTY_EXIF: ParsedExifMetadata = { takenAtMs: null, lat: null, lng: null };
+const ISO_BOX_HEADER_SIZE = 8;
+const ISO_BOX_TYPE_OFFSET = 4;
+const ISO_BOX_EXTENDED_HEADER_SIZE = 16;
+const ISO_FULLBOX_EXTRA_SIZE = 4;
+const INFE_V2_MIN_SIZE = 12;
+const INFE_V2_TYPE_OFFSET = 8;
+const INFE_V3_MIN_SIZE = 14;
+const INFE_V3_TYPE_OFFSET = 10;
+const ILOC_MIN_HEADER_SIZE = 8;
+const ILOC_SIZE_BYTE_OFFSET = 4;
+const ILOC_BASE_SIZE_BYTE_OFFSET = 5;
+const ILOC_ITEMS_OFFSET = 6;
+const HEIC_EXIF_OFFSET_SIZE = 4;
 
-  // Must start with JPEG SOI (0xFFD8)
-  if (view.getUint16(0, false) !== 0xffd8) return empty;
-
-  let offset = 2;
-  let tiffStart = -1;
-  while (offset + JPEG_SEGMENT_HEADER_SIZE <= view.byteLength) {
-    const marker = view.getUint16(offset, false);
-    offset += 2;
-    if (marker === 0xffda || marker === 0xffd9) break; // SOS or EOI
-    if ((marker & 0xff00) !== 0xff00) break;
-
-    const segLength = view.getUint16(offset, false);
-    if (segLength < 2 || offset + segLength > view.byteLength) break;
-
-    if (marker === 0xffe1 && segLength >= 8) {
-      const header = readAscii(view, offset + 2, 6);
-      if (header === 'Exif') {
-        tiffStart = offset + EXIF_TIFF_OFFSET;
-        break;
-      }
-    }
-    offset += segLength;
-  }
-
-  if (tiffStart < 0 || tiffStart + TIFF_HEADER_SIZE > view.byteLength) return empty;
+function parseTiffExif(view: DataView, tiffStart: number, limit = view.byteLength): ParsedExifMetadata {
+  const byteLimit = Math.min(view.byteLength, limit);
+  if (tiffStart < 0 || tiffStart + TIFF_HEADER_SIZE > byteLimit) return EMPTY_EXIF;
 
   const byteOrder = view.getUint16(tiffStart, false);
   const littleEndian = byteOrder === 0x4949;
-  if (!littleEndian && byteOrder !== 0x4d4d) return empty;
-  if (view.getUint16(tiffStart + 2, littleEndian) !== 0x002a) return empty;
+  if (!littleEndian && byteOrder !== 0x4d4d) return EMPTY_EXIF;
+  if (view.getUint16(tiffStart + 2, littleEndian) !== 0x002a) return EMPTY_EXIF;
 
   const ifd0Offset = tiffStart + view.getUint32(tiffStart + TIFF_IFD0_PTR_OFFSET, littleEndian);
   let exifIfdOffset = -1;
   let gpsIfdOffset = -1;
   let dateTimeStr: string | null = null;
   let dateTimeOriginalStr: string | null = null;
+  let dateTimeDigitizedStr: string | null = null;
 
   const walkIfd = (
     ifdOffset: number,
     onTag: (tag: number, type: number, count: number, entryOffset: number) => void,
   ) => {
-    if (ifdOffset < tiffStart || ifdOffset + 2 > view.byteLength) return;
+    if (ifdOffset < tiffStart || ifdOffset + 2 > byteLimit) return;
     const count = view.getUint16(ifdOffset, littleEndian);
     for (let i = 0; i < count; i++) {
       const entryOffset = ifdOffset + 2 + i * IFD_ENTRY_SIZE;
-      if (entryOffset + IFD_ENTRY_SIZE > view.byteLength) break;
+      if (entryOffset + IFD_ENTRY_SIZE > byteLimit) break;
       const tag = view.getUint16(entryOffset, littleEndian);
       const type = view.getUint16(entryOffset + 2, littleEndian);
       const valCount = view.getUint32(entryOffset + IFD_COUNT_OFFSET, littleEndian);
@@ -341,6 +356,9 @@ export function parseJpegExif(buffer: ArrayBuffer): ParsedExifMetadata {
       if (tag === 0x9003) {
         const valOffset = readIfdValueOffset(view, entryOffset, tiffStart, count, littleEndian);
         dateTimeOriginalStr = readAscii(view, valOffset, count);
+      } else if (tag === 0x9004) {
+        const valOffset = readIfdValueOffset(view, entryOffset, tiffStart, count, littleEndian);
+        dateTimeDigitizedStr = readAscii(view, valOffset, count);
       }
     });
   }
@@ -395,7 +413,194 @@ export function parseJpegExif(buffer: ArrayBuffer): ParsedExifMetadata {
 
   const takenAtMs =
     (dateTimeOriginalStr ? parseExifDateString(dateTimeOriginalStr) : null) ??
+    (dateTimeDigitizedStr ? parseExifDateString(dateTimeDigitizedStr) : null) ??
     (dateTimeStr ? parseExifDateString(dateTimeStr) : null);
 
   return { takenAtMs, lat, lng };
+}
+
+/**
+ * Minimal zero-dependency JPEG APP1 EXIF parser for DateTimeOriginal and GPS coordinates.
+ */
+export function parseJpegExif(buffer: ArrayBuffer): ParsedExifMetadata {
+  if (buffer.byteLength < 12) return EMPTY_EXIF;
+  const view = new DataView(buffer);
+
+  // Must start with JPEG SOI (0xFFD8)
+  if (view.getUint16(0, false) !== 0xffd8) return EMPTY_EXIF;
+
+  let offset = 2;
+  let tiffStart = -1;
+  while (offset + JPEG_SEGMENT_HEADER_SIZE <= view.byteLength) {
+    const marker = view.getUint16(offset, false);
+    offset += 2;
+    if (marker === 0xffda || marker === 0xffd9) break; // SOS or EOI
+    if ((marker & 0xff00) !== 0xff00) break;
+
+    const segLength = view.getUint16(offset, false);
+    if (segLength < 2 || offset + segLength > view.byteLength) break;
+
+    if (marker === 0xffe1 && segLength >= 8) {
+      const header = readAscii(view, offset + 2, 6);
+      if (header === 'Exif') {
+        tiffStart = offset + EXIF_TIFF_OFFSET;
+        break;
+      }
+    }
+    offset += segLength;
+  }
+
+  return parseTiffExif(view, tiffStart);
+}
+
+interface IsoBox {
+  type: string;
+  dataStart: number;
+  end: number;
+}
+
+function readIsoBoxes(view: DataView, start: number, end: number): IsoBox[] {
+  const boxes: IsoBox[] = [];
+  let offset = start;
+  while (offset + ISO_BOX_HEADER_SIZE <= end) {
+    const rawSize = view.getUint32(offset, false);
+    const type = readAscii(view, offset + ISO_BOX_TYPE_OFFSET, ISO_BOX_TYPE_OFFSET);
+    let headerSize = ISO_BOX_HEADER_SIZE;
+    let size = rawSize;
+    if (rawSize === 1) {
+      if (offset + ISO_BOX_EXTENDED_HEADER_SIZE > end) break;
+      size = Number(view.getBigUint64(offset + ISO_BOX_HEADER_SIZE, false));
+      headerSize = ISO_BOX_EXTENDED_HEADER_SIZE;
+    } else if (rawSize === 0) {
+      size = end - offset;
+    }
+    if (!Number.isFinite(size) || size < headerSize) break;
+    const boxEnd = Math.min(end, offset + size);
+    boxes.push({ type, dataStart: offset + headerSize, end: boxEnd });
+    offset = boxEnd;
+  }
+  return boxes;
+}
+
+function readSizedUint(view: DataView, pos: number, size: number, limit: number): number | null {
+  if (size === 0) return 0;
+  if (pos + size > limit) return null;
+  if (size === 4) return view.getUint32(pos, false);
+  if (size === 8) return Number(view.getBigUint64(pos, false));
+  return null;
+}
+
+function findHeicExifItemId(view: DataView, iinfBox: IsoBox): number | null {
+  if (iinfBox.dataStart + ISO_FULLBOX_EXTRA_SIZE + 2 > iinfBox.end) return null;
+  const version = view.getUint8(iinfBox.dataStart);
+  const countSize = version === 0 ? 2 : ISO_FULLBOX_EXTRA_SIZE;
+  const childrenStart = iinfBox.dataStart + ISO_FULLBOX_EXTRA_SIZE + countSize;
+  for (const infe of readIsoBoxes(view, childrenStart, iinfBox.end)) {
+    if (infe.type !== 'infe' || infe.dataStart + ISO_FULLBOX_EXTRA_SIZE > infe.end) continue;
+    const infeVersion = view.getUint8(infe.dataStart);
+    if (infeVersion === 2 && infe.dataStart + INFE_V2_MIN_SIZE <= infe.end) {
+      const itemId = view.getUint16(infe.dataStart + ISO_FULLBOX_EXTRA_SIZE, false);
+      if (readAscii(view, infe.dataStart + INFE_V2_TYPE_OFFSET, ISO_BOX_TYPE_OFFSET) === 'Exif') return itemId;
+    } else if (infeVersion === 3 && infe.dataStart + INFE_V3_MIN_SIZE <= infe.end) {
+      const itemId = view.getUint32(infe.dataStart + ISO_FULLBOX_EXTRA_SIZE, false);
+      if (readAscii(view, infe.dataStart + INFE_V3_TYPE_OFFSET, ISO_BOX_TYPE_OFFSET) === 'Exif') return itemId;
+    }
+  }
+  return null;
+}
+
+function findHeicExifRange(
+  view: DataView,
+  ilocBox: IsoBox,
+  exifItemId: number,
+): { offset: number; length: number } | null {
+  if (ilocBox.dataStart + ILOC_MIN_HEADER_SIZE > ilocBox.end) return null;
+  const version = view.getUint8(ilocBox.dataStart);
+  const byte4 = view.getUint8(ilocBox.dataStart + ILOC_SIZE_BYTE_OFFSET);
+  const byte5 = view.getUint8(ilocBox.dataStart + ILOC_BASE_SIZE_BYTE_OFFSET);
+  const offsetSize = byte4 >> 4;
+  const lengthSize = byte4 & 0x0f;
+  const baseOffsetSize = byte5 >> 4;
+  const indexSize = version === 1 || version === 2 ? byte5 & 0x0f : 0;
+
+  let pos = ilocBox.dataStart + ILOC_ITEMS_OFFSET;
+  const idSize = version < 2 ? 2 : ISO_FULLBOX_EXTRA_SIZE;
+  if (pos + idSize > ilocBox.end) return null;
+  const itemCount = version < 2 ? view.getUint16(pos, false) : view.getUint32(pos, false);
+  pos += idSize;
+
+  for (let i = 0; i < itemCount; i++) {
+    if (pos + idSize > ilocBox.end) break;
+    const itemId = version < 2 ? view.getUint16(pos, false) : view.getUint32(pos, false);
+    pos += idSize;
+
+    let constructionMethod = 0;
+    if (version === 1 || version === 2) {
+      if (pos + 2 > ilocBox.end) break;
+      constructionMethod = view.getUint16(pos, false) & 0x0f;
+      pos += 2;
+    }
+    if (pos + 2 > ilocBox.end) break;
+    pos += 2; // data_reference_index
+
+    const baseOffset = readSizedUint(view, pos, baseOffsetSize, ilocBox.end);
+    if (baseOffset === null) break;
+    pos += baseOffsetSize;
+
+    if (pos + 2 > ilocBox.end) break;
+    const extentCount = view.getUint16(pos, false);
+    pos += 2;
+
+    for (let e = 0; e < extentCount; e++) {
+      if ((version === 1 || version === 2) && indexSize > 0) pos += indexSize;
+      const extentOffset = readSizedUint(view, pos, offsetSize, ilocBox.end);
+      if (extentOffset === null) return null;
+      pos += offsetSize;
+      const extentLength = readSizedUint(view, pos, lengthSize, ilocBox.end);
+      if (extentLength === null) return null;
+      pos += lengthSize;
+
+      if (itemId === exifItemId && constructionMethod === 0 && e === 0 && extentLength > HEIC_EXIF_OFFSET_SIZE) {
+        return { offset: baseOffset + extentOffset, length: extentLength };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Minimal zero-dependency HEIC/HEIF ISO BMFF EXIF parser for DateTimeOriginal and GPS coordinates.
+ */
+export function parseHeicExif(buffer: ArrayBuffer): ParsedExifMetadata {
+  if (buffer.byteLength < ISO_BOX_HEADER_SIZE) return EMPTY_EXIF;
+  const view = new DataView(buffer);
+  const topBoxes = readIsoBoxes(view, 0, view.byteLength);
+  if (topBoxes[0]?.type !== 'ftyp') return EMPTY_EXIF;
+
+  const metaBox = topBoxes.find((box) => box.type === 'meta');
+  if (!metaBox || metaBox.dataStart + ISO_FULLBOX_EXTRA_SIZE > metaBox.end) return EMPTY_EXIF;
+
+  const metaChildren = readIsoBoxes(view, metaBox.dataStart + ISO_FULLBOX_EXTRA_SIZE, metaBox.end);
+  const iinfBox = metaChildren.find((box) => box.type === 'iinf');
+  const ilocBox = metaChildren.find((box) => box.type === 'iloc');
+  if (!iinfBox || !ilocBox) return EMPTY_EXIF;
+
+  const exifItemId = findHeicExifItemId(view, iinfBox);
+  if (exifItemId === null) return EMPTY_EXIF;
+
+  const range = findHeicExifRange(view, ilocBox, exifItemId);
+  if (!range || range.offset + HEIC_EXIF_OFFSET_SIZE > view.byteLength) return EMPTY_EXIF;
+
+  // ISO 23008-12 Exif item begins with a 4-byte offset from after that field to the TIFF header.
+  const tiffRelOffset = view.getUint32(range.offset, false);
+  const tiffStart = range.offset + HEIC_EXIF_OFFSET_SIZE + tiffRelOffset;
+  const exifEnd = Math.min(view.byteLength, range.offset + range.length);
+  return parseTiffExif(view, tiffStart, exifEnd);
+}
+
+/** Parses EXIF timestamp and GPS from JPEG or HEIC/HEIF image bytes. */
+export function parseImageExif(fileName: string, buffer: ArrayBuffer): ParsedExifMetadata {
+  if (/\.jpe?g$/i.test(fileName)) return parseJpegExif(buffer);
+  if (/\.heic$/i.test(fileName)) return parseHeicExif(buffer);
+  return EMPTY_EXIF;
 }

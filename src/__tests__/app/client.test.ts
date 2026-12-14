@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { mapApiTripToDomain, parsePollIntervalMs } from '../../api/client';
-import { formatTripLocation, hasCoordinates, photoUrl, tripStats } from '../../domain/trips';
+import {
+  formatTripHeroPlace,
+  formatTripLocation,
+  formatTripPlaceSubtitle,
+  hasCoordinates,
+  photoUrl,
+  tripStats,
+} from '../../domain/trips';
 
 describe('API trip mapping and domain helpers', () => {
   it('maps API trip rows with photos into domain Trips using /api/photos/:id/image', () => {
@@ -61,5 +68,30 @@ describe('API trip mapping and domain helpers', () => {
     expect(parsePollIntervalMs('0.5s')).toBe(2000);
     expect(parsePollIntervalMs('60s')).toBe(15000);
     expect(parsePollIntervalMs(undefined)).toBe(3000);
+  });
+
+  it('formats trip subtitles and hero eyebrows without repeating title or country', () => {
+    expect(
+      formatTripPlaceSubtitle({ title: 'Naples, Florida', place: 'Naples, Florida', country: 'United States' }),
+    ).toBe('');
+    expect(
+      formatTripPlaceSubtitle({ title: 'Paris', place: 'Paris, France', country: 'France' }),
+    ).toBe('France');
+    expect(
+      formatTripPlaceSubtitle({ title: 'Spring Break', place: 'Naples, Florida', country: 'United States' }),
+    ).toBe('Naples, Florida');
+    expect(
+      formatTripPlaceSubtitle({ title: 'Untitled', place: '', country: 'Japan' }),
+    ).toBe('Japan');
+
+    expect(
+      formatTripHeroPlace({ title: 'Naples, Florida', place: 'Naples, Florida', country: 'United States' }),
+    ).toBe('United States');
+    expect(
+      formatTripHeroPlace({ title: 'Paris', place: 'Paris, France', country: 'France' }),
+    ).toBe('Paris, France');
+    expect(
+      formatTripHeroPlace({ title: 'Road Trip', place: '', country: '' }),
+    ).toBe('');
   });
 });

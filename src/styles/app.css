@@ -76,6 +76,17 @@ body:has(.app) { overflow: hidden; overscroll-behavior: none; background: var(--
     flex-wrap: wrap;
 }
 .map-brand-stats { font-size: var(--text-sm); color: var(--color-fg-muted); font-variant-numeric: tabular-nums; }
+.map-import-button { flex-shrink: 0; }
+/* On a phone the capsule stays one line: the wordmark, then the controls. */
+@media (max-width: 520px) {
+    .map-brand-stats { display: none; }
+    .map-top { gap: var(--space-2); }
+    .map-brand { min-inline-size: 0; padding-inline: var(--space-3); }
+}
+@media (max-width: 360px) {
+    .map-top { inset-inline: var(--space-2); gap: var(--space-1); }
+    .map-brand { padding-inline: var(--space-2); }
+}
 
 /* Pins: the trip's cover photo on a light ring, a count badge, and a stem to the exact spot. */
 .pin-host { z-index: var(--z-raised); }
@@ -124,14 +135,42 @@ body:has(.app) { overflow: hidden; overscroll-behavior: none; background: var(--
     min-inline-size: 24px;
     padding: 2px var(--space-2);
     border-radius: var(--radius-full);
-    background: var(--color-accent);
-    color: var(--color-accent-fg);
+    background: var(--color-surface-raised);
+    color: var(--color-fg);
     font-size: var(--text-xs);
     font-weight: var(--font-weight-semibold);
     font-variant-numeric: tabular-nums;
     text-align: center;
     box-shadow: var(--shadow-sm);
 }
+/* Under the stem and out of flow, so the marker's anchor point never moves. */
+.pin-label {
+    position: absolute;
+    inset-block-start: 100%;
+    inset-inline-start: 50%;
+    translate: -50% var(--space-1);
+    max-inline-size: 132px;
+    padding: 2px var(--space-2);
+    overflow: hidden;
+    border-radius: var(--radius-full);
+    background: var(--glass-fill);
+    -webkit-backdrop-filter: var(--glass-blur);
+    backdrop-filter: var(--glass-blur);
+    box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--glass-edge);
+    color: var(--color-fg);
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-semibold);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    pointer-events: none;
+}
+.pin-label[data-stack] {
+    background: var(--color-accent);
+    color: var(--color-accent-fg);
+    box-shadow: var(--shadow-sm);
+    font-variant-numeric: tabular-nums;
+}
+.pin[data-selected] .pin-label:not([data-stack]) { opacity: 0; }
 .pin[data-selected] .pin-count { transform: scale(1.12) translate(2px, -2px); }
 .pin-stem {
     inline-size: 10px;
@@ -271,7 +310,7 @@ body:has(.app) { overflow: hidden; overscroll-behavior: none; background: var(--
 .trip-layer {
     position: fixed;
     inset: 0;
-    z-index: var(--z-modal);
+    z-index: var(--z-overlay);
 }
 .trip-sheet {
     position: absolute;
@@ -454,8 +493,46 @@ body:has(.app) { overflow: hidden; overscroll-behavior: none; background: var(--
 .review-meta { color: var(--color-fg-muted); font-size: var(--text-sm); }
 .review-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-block-start: var(--space-2); }
 
-.trip-row-thumb { inline-size: 48px; block-size: 48px; object-fit: cover; border-radius: var(--radius-xs); }
-.trip-row-end { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--color-fg-subtle); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.page-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.trips-review-badge { margin-block-start: var(--space-4); }
+.trips-empty { margin-block-start: var(--space-8); }
+
+/* Year headers read as a journal divider: the year large, its trip count quiet beside it. */
+.section-header.year-header {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+    color: var(--color-fg);
+    letter-spacing: normal;
+    text-transform: none;
+}
+.year-header-year { font-family: var(--font-display); font-size: var(--text-2xl); font-weight: var(--font-weight-semibold); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.year-header-count { color: var(--color-fg-subtle); font-size: var(--text-sm); font-weight: var(--font-weight-medium); }
+
+.trip-entry.list-row { gap: var(--space-4); padding: var(--space-3) var(--space-4); }
+.list-row + .trip-entry.list-row::before { inset-inline-start: calc(var(--space-4) * 2 + 72px); }
+.trip-entry-cover {
+    inline-size: 72px;
+    block-size: 72px;
+    flex-shrink: 0;
+    object-fit: cover;
+    background: var(--color-surface-sunken);
+}
+.trip-entry-cover--empty { display: grid; place-items: center; color: var(--color-fg-subtle); }
+.trip-entry-text { flex: 1; min-inline-size: 0; display: grid; gap: 2px; }
+.trip-entry-title {
+    overflow: hidden;
+    font-family: var(--font-display);
+    font-size: var(--text-lg);
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.01em;
+    line-height: var(--leading-tight);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.trip-entry-meta { overflow: hidden; color: var(--color-fg-muted); font-size: var(--text-sm); white-space: nowrap; text-overflow: ellipsis; }
+.trip-entry-stats { color: var(--color-fg-subtle); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.trip-entry-chevron { flex-shrink: 0; color: var(--color-fg-subtle); }
 
 .match-card { display: grid; justify-items: start; gap: var(--space-3); padding: var(--space-5); }
 .avatar-pair { display: flex; }
@@ -475,13 +552,53 @@ body:has(.app) { overflow: hidden; overscroll-behavior: none; background: var(--
 .onboard-card { gap: var(--space-3); padding: var(--space-5); justify-items: start; }
 .onboard-body { color: var(--color-fg-muted); text-wrap: pretty; }
 .onboard-error { color: var(--color-danger-text); font-size: var(--text-sm); }
-.add-trip { display: grid; gap: var(--space-3); padding-block-end: var(--space-4); }
+.add-trip { display: grid; gap: var(--space-3); min-inline-size: 0; padding-block-end: var(--space-4); }
 :where(.add-trip) p { margin: 0; }
 .add-trip-found { font-size: var(--text-lg); font-weight: var(--font-weight-semibold); }
-.add-trip-section { margin-block-start: var(--space-4); font-weight: var(--font-weight-semibold); }
 .add-trip-links { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .add-trip-steps { display: grid; gap: var(--space-2); margin: 0; padding-inline-start: var(--space-5); color: var(--color-fg-muted); text-wrap: pretty; }
 .add-trip-wait { color: var(--color-fg-subtle); font-size: var(--text-sm); }
+.add-trip-head { display: grid; gap: var(--space-1); }
+.add-trip-lede { color: var(--color-fg-muted); text-wrap: pretty; }
+.add-trip-note {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    padding: var(--space-3);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface-sunken);
+    color: var(--color-fg-muted);
+    font-size: var(--text-sm);
+    text-wrap: pretty;
+}
+.add-trip-note svg { flex-shrink: 0; margin-block-start: 2px; color: var(--color-accent-text); }
+.review-trips {
+    display: grid;
+    max-block-size: min(40svh, 320px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    margin: 0;
+    padding: var(--space-1) var(--space-3);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-sunken);
+    list-style: none;
+}
+.review-trip {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-block-size: 44px;
+    font-size: var(--text-sm);
+}
+.review-trip + .review-trip { border-block-start: 1px solid var(--color-separator); }
+.review-trip-dates { flex: 1; min-inline-size: 0; font-weight: var(--font-weight-medium); }
+.review-trip-count { color: var(--color-fg-muted); font-variant-numeric: tabular-nums; }
+
+/* Touch-up dialogs on the trip page. */
+.touch-up { display: grid; gap: var(--space-3); }
+.touch-up > .btn { justify-self: start; }
+.touch-up-choices { display: grid; gap: var(--space-2); }
+.trip-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2) var(--space-5) 0; }
 
 /* ── Wide screens: the map stays in view beside cards and trips ──────── */
 

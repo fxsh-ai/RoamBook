@@ -37,7 +37,8 @@ const WIDE_QUERY = '(min-width: 900px)';
 const SELECTED_ZOOM = 6;
 /** Room around the first all-trips framing for the header, tab bar and pin photos. */
 const FRAME_PADDING_PX = 96;
-const GROUP_FIT_MAX_ZOOM = 8;
+const GROUP_FIT_MAX_ZOOM = 14;
+const GROUP_ZOOM_EPSILON = 0.1;
 const FLY_SPEED = 1.4;
 const MAX_FIT_PADDING_RATIO = 0.35;
 const MAX_MAP_PIXEL_RATIO = 2;
@@ -248,8 +249,10 @@ export function TripMap({ trips, selectedId, onSelect, onPeek, padding, resetTok
     const members = group.ids.map((id) => tripsById.get(id)).filter((t) => t !== undefined);
     const [lead] = members;
     if (!map || !lead) return;
-    if (members.length === 1 || map.getZoom() >= GROUP_FIT_MAX_ZOOM) {
-      onSelect(lead.id);
+    if (members.length === 1 || map.getZoom() >= GROUP_FIT_MAX_ZOOM - GROUP_ZOOM_EPSILON) {
+      const currentIdx = selectedId ? members.findIndex((m) => m.id === selectedId) : -1;
+      const target = currentIdx >= 0 ? members[(currentIdx + 1) % members.length] ?? lead : lead;
+      onSelect(target.id);
       return;
     }
     const bounds = new LngLatBounds();
@@ -445,11 +448,16 @@ function TripPin({ trips, selected, selectedTrip, onActivate, onPeek }: TripPinP
             <MapPin weight="fill" size={22} />
           </span>
         )}
-        <span className="pin-count" aria-hidden="true">
-          {isStack ? trips.length : lead.photos.length}
-        </span>
+        {isStack ? null : (
+          <span className="pin-count" aria-hidden="true">
+            {lead.photos.length}
+          </span>
+        )}
       </button>
       <span className="pin-stem" aria-hidden="true" />
+      <span className="pin-label" data-stack={isStack || undefined} aria-hidden="true">
+        {isStack ? `${trips.length} trips` : lead.title}
+      </span>
     </div>
   );
 }

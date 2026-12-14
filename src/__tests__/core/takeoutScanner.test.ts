@@ -101,6 +101,67 @@ function fileWithRelPath(content: string, name: string, relPath: string): File {
   return file;
 }
 
+function buildExifJpegBytes(dateTimeOriginal: string, latDeg: number, lngDeg: number): Uint8Array {
+  const tiff = new Uint8Array(512);
+  const view = new DataView(tiff.buffer);
+  for (let i = 0; i < dateTimeOriginal.length; i++) tiff[90 + i] = dateTimeOriginal.charCodeAt(i);
+  const writeRational = (offset: number, val: number) => {
+    view.setUint32(offset, Math.round(Math.abs(val) * 1000), true);
+    view.setUint32(offset + 4, 1000, true);
+  };
+  view.setUint16(0, 0x4949, false);
+  view.setUint16(2, 42, true);
+  view.setUint32(4, 8, true);
+  view.setUint16(8, 2, true);
+  view.setUint16(10, 0x8769, true);
+  view.setUint16(12, 4, true);
+  view.setUint32(14, 1, true);
+  view.setUint32(18, 60, true);
+  view.setUint16(22, 0x8825, true);
+  view.setUint16(24, 4, true);
+  view.setUint32(26, 1, true);
+  view.setUint32(30, 120, true);
+  view.setUint16(60, 1, true);
+  view.setUint16(62, 0x9003, true);
+  view.setUint16(64, 2, true);
+  view.setUint32(66, 20, true);
+  view.setUint32(70, 90, true);
+  view.setUint16(120, 4, true);
+  view.setUint16(122, 0x0001, true);
+  view.setUint16(124, 2, true);
+  view.setUint32(126, 2, true);
+  tiff[130] = (latDeg < 0 ? 'S' : 'N').charCodeAt(0);
+  view.setUint16(134, 0x0002, true);
+  view.setUint16(136, 5, true);
+  view.setUint32(138, 3, true);
+  view.setUint32(142, 200, true);
+  writeRational(200, Math.floor(Math.abs(latDeg)));
+  writeRational(208, (Math.abs(latDeg) % 1) * 60);
+  writeRational(216, 0);
+  view.setUint16(146, 0x0003, true);
+  view.setUint16(148, 2, true);
+  view.setUint32(150, 2, true);
+  tiff[154] = (lngDeg < 0 ? 'W' : 'E').charCodeAt(0);
+  view.setUint16(158, 0x0004, true);
+  view.setUint16(160, 5, true);
+  view.setUint32(162, 3, true);
+  view.setUint32(166, 240, true);
+  writeRational(240, Math.floor(Math.abs(lngDeg)));
+  writeRational(248, (Math.abs(lngDeg) % 1) * 60);
+  writeRational(256, 0);
+
+  const app1PayloadLen = 6 + tiff.length;
+  const jpeg = new Uint8Array(12 + tiff.length + 2);
+  const jView = new DataView(jpeg.buffer);
+  jView.setUint16(0, 0xffd8, false);
+  jView.setUint16(2, 0xffe1, false);
+  jView.setUint16(4, app1PayloadLen + 2, false);
+  jpeg.set([0x45, 0x78, 0x69, 0x66, 0x00, 0x00], 6);
+  jpeg.set(tiff, 12);
+  jView.setUint16(12 + tiff.length, 0xffd9, false);
+  return jpeg;
+}
+
 describe('takeoutScanner', () => {
   it('matches sidecars across multiple Takeout ZIP parts and extracts image bytes from the media part', async () => {
     const part1 = createZipFile('takeout-001.zip', [
@@ -290,5 +351,27 @@ describe('takeoutScanner', () => {
     expect(report.clustering.skippedHomeCount).toBe(4);
     expect(report.clustering.confirmedTrips).toHaveLength(1);
     expect(report.clustering.confirmedTrips[0]!.startDate).toBe('2025-04-01');
+  });
+
+  it('falls back to embedded EXIF in Takeout ZIPs when sidecars are missing or have null-island GPS', async () => {
+    const day1 = buildExifJpegBytes('2025:04:09 10:00:00', 26.23, -81.78);
+    const day2 = buildExifJpegBytes('2025:04:11 15:00:00', 26.23, -81.78);
+    const zip = createZipFile('takeout-001.zip', [
+      // Missing sidecar completely
+      { name: 'Takeout/Google Photos/Photos from 2025/IMG_5001.JPG', content: day1, deflate: true },
+      // Sidecar present but has (0, 0) GPS
+      { name: 'Takeout/Google Photos/Photos from 2025/IMG_5002.JPG', content: day2, deflate: true },
+      {
+        name: 'Takeout/Google Photos/Photos from 2025/IMG_5002.JPG.supplemental-metadata.json',
+        content: sidecarJson({ title: 'IMG_5002.JPG', isoDate: '2025-04-11T15:00:00Z', lat: 0, lng: 0 }),
+      },
+    ]);
+
+    const report = await scanTakeoutZipsForTrips([zip], [HOME_NYC]);
+    expect(report.exifFallbackCount).toBe(2);
+    expect(report.missingTimestampCount).toBe(0);
+    expect(report.clustering.confirmedTrips).toHaveLength(1);
+    expect(report.clustering.confirmedTrips[0]!.photos).toHaveLength(2);
+    expect(report.clustering.confirmedTrips[0]!.centroid.lat).toBeCloseTo(26.23, 1);
   });
 });

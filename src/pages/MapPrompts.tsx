@@ -84,7 +84,7 @@ export function ConnectPhotosCard({ onConnect }: { onConnect: () => void }) {
   return (
     <MapPrompt
       title="Find your trips"
-      body="Export your Google Photos with Google Takeout. roambook reads them on this device and finds your trips by itself."
+      body="Bring in photos from Apple Photos or Google Takeout. roambook reads them on this device and finds your trips by itself."
     >
       <Button variant="primary" size="lg" icon={<Images />} onClick={onConnect}>
         Import your trips

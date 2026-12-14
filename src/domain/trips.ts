@@ -57,6 +57,30 @@ export function formatTripLocation(trip: Pick<Trip, 'place' | 'country'>): strin
   return `${trip.place}, ${trip.country}`;
 }
 
+/** Concise place subtitle beside a trip's title without repeating the title itself. */
+export function formatTripPlaceSubtitle(trip: Pick<Trip, 'title' | 'place' | 'country'>): string {
+  const title = trip.title.trim();
+  const place = trip.place.trim();
+  if (!place) return trip.country.trim();
+  if (place.toLowerCase() === title.toLowerCase()) return '';
+  const prefix = `${title.toLowerCase()}, `;
+  if (place.toLowerCase().startsWith(prefix)) {
+    return place.slice(prefix.length).trim();
+  }
+  return place;
+}
+
+/** Eyebrow place line on the trip hero without repeating the title or country twice. */
+export function formatTripHeroPlace(trip: Pick<Trip, 'title' | 'place' | 'country'>): string {
+  const title = trip.title.trim();
+  const place = trip.place.trim();
+  const country = trip.country.trim();
+  if (!place || place.toLowerCase() === title.toLowerCase()) {
+    return country;
+  }
+  return formatTripLocation({ place, country });
+}
+
 const MS_PER_DAY = 86_400_000;
 
 export function tripDays(trip: Pick<Trip, 'start' | 'end'>): number {

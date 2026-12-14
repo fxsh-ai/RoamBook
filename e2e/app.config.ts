@@ -44,15 +44,34 @@ export const appConfig: AppConfig = defineApp({
   views: [
     { name: 'map', path: '/', root: '.trip-map', navTab: 'Map', skip: { fit: 'the map fills the screen by design' } },
     { name: 'map with a trip card', path: '/?at=kyoto', root: '.trip-card', skip: { navClearance: 'the card sits above the nav on purpose' } },
-    { name: 'trips', path: '/', root: '.page', navTab: 'Trips', covers: ['TripsPage'], skip: { fit: 'a year-by-year list scrolls by design' } },
-    { name: 'friends', path: '/', root: '.page', navTab: 'Friends', covers: ['FriendsPage'] },
+    {
+      name: 'trips',
+      path: '/',
+      root: '.page',
+      navTab: 'Trips',
+      covers: ['TripsPage'],
+      open: async (page) => {
+        await page.getByRole('tablist', { name: 'Sections' }).getByRole('tab', { name: 'Trips' }).click();
+      },
+      skip: { fit: 'a year-by-year list scrolls by design' },
+    },
+    {
+      name: 'friends',
+      path: '/',
+      root: '.page',
+      navTab: 'Friends',
+      covers: ['FriendsPage'],
+      open: async (page) => {
+        await page.getByRole('tablist', { name: 'Sections' }).getByRole('tab', { name: 'Friends' }).click();
+      },
+    },
     {
       name: 'add trip sheet',
       path: '/',
       root: '.add-trip',
       covers: ['AddTripSheet'],
       open: async (page) => {
-        await page.getByRole('button', { name: 'Import trips' }).click();
+        await page.getByRole('button', { name: 'Import', exact: true }).click();
       },
       skip: { navClearance: 'a sheet covers the nav' },
     },

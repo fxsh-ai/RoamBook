@@ -6,6 +6,7 @@ import {
   onRequestPost as importPicker,
 } from '../api/picker/sessions/[id]/import.ts';
 import {
+  clearReversePlaceCache,
   extractReversePlace,
   onRequestGet as reversePlace,
 } from '../api/places/reverse.ts';
@@ -39,10 +40,11 @@ function makeCtx(request: Request, db: D1Database, params: Record<string, string
 
 describe('GET /api/places/reverse', () => {
   afterEach(() => {
+    clearReversePlaceCache();
     vi.unstubAllGlobals();
   });
 
-  it('prefers city/region over POI names and formats City, Country', () => {
+  it('prefers city/region over POI names and formats international City, Country and US/CA City, State', () => {
     expect(
       extractReversePlace(
         [
@@ -66,7 +68,180 @@ describe('GET /api/places/reverse', () => {
       lng: 135.7681,
     });
 
+    // Regression: feature 0 is a residential street in a subdivision ("Mill Run") with no city,
+    // while feature 1 has city "Naples" and state "Florida".
+    expect(
+      extractReversePlace(
+        [
+          {
+            properties: {
+              name: 'Deerfield Circle',
+              locality: 'Mill Run',
+              county: 'Collier',
+              state: 'Florida',
+              country: 'United States',
+              countrycode: 'US',
+            },
+          },
+          {
+            properties: {
+              city: 'Naples',
+              county: 'Collier',
+              state: 'Florida',
+              country: 'United States',
+              countrycode: 'US',
+            },
+          },
+        ],
+        26.2301,
+        -81.7778,
+      ),
+    ).toEqual({
+      title: 'Naples, Florida',
+      placeName: 'Naples, Florida',
+      country: 'United States',
+      lat: 26.2301,
+      lng: -81.7778,
+    });
+
     expect(extractReversePlace([], 35.0116, 135.7681)).toBeNull();
+  });
+
+  it('skips township/county names when a nearby feature has a city and formats Canadian and UK places cleanly', () => {
+    expect(
+      extractReversePlace(
+        [
+          {
+            properties: {
+              city: 'Lower Township',
+              county: 'Cape May',
+              state: 'New Jersey',
+              country: 'United States',
+              countrycode: 'US',
+            },
+          },
+          {
+            properties: {
+              city: 'Cape May',
+              county: 'Cape May',
+              state: 'New Jersey',
+              country: 'United States',
+              countrycode: 'US',
+            },
+          },
+        ],
+        38.9325,
+        -74.9381,
+      ),
+    ).toEqual({
+      title: 'Cape May, New Jersey',
+      placeName: 'Cape May, New Jersey',
+      country: 'United States',
+      lat: 38.9325,
+      lng: -74.9381,
+    });
+
+    expect(
+      extractReversePlace(
+        [
+          {
+            properties: {
+              city: 'Mont-Tremblant',
+              state: 'Quebec',
+              country: 'Canada',
+              countrycode: 'CA',
+            },
+          },
+        ],
+        46.2134,
+        -74.5845,
+      ),
+    ).toEqual({
+      title: 'Mont-Tremblant, Quebec',
+      placeName: 'Mont-Tremblant, Quebec',
+      country: 'Canada',
+      lat: 46.2134,
+      lng: -74.5845,
+    });
+
+    expect(
+      extractReversePlace(
+        [
+          {
+            properties: {
+              city: 'London',
+              state: 'England',
+              country: 'United Kingdom of Great Britain and Northern Ireland',
+              countrycode: 'GB',
+            },
+          },
+        ],
+        51.5074,
+        -0.1278,
+      ),
+    ).toEqual({
+      title: 'London',
+      placeName: 'London, United Kingdom',
+      country: 'United Kingdom',
+      lat: 51.5074,
+      lng: -0.1278,
+    });
+  });
+
+  it('caches resolved Photon places by rounded coordinates', async () => {
+    const authedDb = {
+      prepare: () => ({ bind: () => ({ first: async () => makeSessionRow() }) }),
+    } as unknown as D1Database;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toContain('photon.komoot.io/reverse');
+      return new Response(
+        JSON.stringify({
+          features: [
+            {
+              properties: {
+                city: 'Cape May',
+                state: 'New Jersey',
+                country: 'United States',
+                countrycode: 'US',
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = await reversePlace(
+      makeCtx(
+        new Request(`${ORIGIN}/api/places/reverse?lat=38.9325&lng=-74.9381`, {
+          headers: { Cookie: 'roambook_session=tok' },
+        }),
+        authedDb,
+      ),
+    );
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({
+      title: 'Cape May, New Jersey',
+      placeName: 'Cape May, New Jersey',
+      country: 'United States',
+      lat: 38.9325,
+      lng: -74.9381,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Nearby coordinate in same 0.01-deg bucket serves from cache without hitting upstream again.
+    const second = await reversePlace(
+      makeCtx(
+        new Request(`${ORIGIN}/api/places/reverse?lat=38.9326&lng=-74.9382`, {
+          headers: { Cookie: 'roambook_session=tok' },
+        }),
+        authedDb,
+      ),
+    );
+    expect(second.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('requires auth, validates coordinates, and returns 404 when no place is found', async () => {

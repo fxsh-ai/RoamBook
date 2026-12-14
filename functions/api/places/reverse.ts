@@ -13,6 +13,7 @@ export interface PhotonReverseFeature {
     county?: string;
     state?: string;
     country?: string;
+    countrycode?: string;
     osm_value?: string;
   };
 }
@@ -28,6 +29,28 @@ export interface ReversePlace {
 const MAX_FEATURES = 5;
 const REVERSE_RADIUS_KM = 50;
 const UPSTREAM_TIMEOUT_MS = 6000;
+const MAX_CACHE_ENTRIES = 500;
+const CACHE_COORD_PRECISION = 2;
+
+const STATE_REGION_COUNTRY_CODES = new Set(['US', 'CA', 'AU']);
+const COUNTRY_NAME_TO_CODE: Record<string, string> = {
+  'united states': 'US',
+  'united states of america': 'US',
+  canada: 'CA',
+  australia: 'AU',
+};
+const ADMIN_COUNTY_SUFFIX = /\b(county|parish|township)\s*$/i;
+
+const regionDisplayNames =
+  typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
+    ? new Intl.DisplayNames(['en'], { type: 'region' })
+    : null;
+
+const reversePlaceCache = new Map<string, ReversePlace>();
+
+export function clearReversePlaceCache(): void {
+  reversePlaceCache.clear();
+}
 
 const CoordParamSchema = z
   .string()
@@ -45,12 +68,67 @@ const ReverseQuerySchema = z
     message: 'Invalid coordinates',
   });
 
+function cleanLabel(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw.replace(/\s*\[[^\]]*\]\s*/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 function firstNonEmpty(values: Array<string | undefined>): string {
   for (const val of values) {
-    const trimmed = (val ?? '').trim();
-    if (trimmed.length > 0) return trimmed;
+    const cleaned = cleanLabel(val);
+    if (cleaned.length > 0) return cleaned;
   }
   return '';
+}
+
+function normalizeCountry(
+  rawCountry: string | undefined,
+  rawCode: string | undefined,
+): { country: string; countryCode: string } {
+  const cleaned = cleanLabel(rawCountry);
+  const code =
+    (rawCode ?? '').trim().toUpperCase() || COUNTRY_NAME_TO_CODE[cleaned.toLowerCase()] || '';
+  if (/^[A-Z]{2}$/.test(code) && regionDisplayNames) {
+    try {
+      const display = regionDisplayNames.of(code);
+      if (display && display.toUpperCase() !== code) {
+        return { country: display, countryCode: code };
+      }
+    } catch (err: unknown) {
+      if (!(err instanceof RangeError)) throw err;
+      return { country: cleaned, countryCode: code };
+    }
+  }
+  return { country: cleaned, countryCode: code };
+}
+
+export function formatReversePlace(input: {
+  primary: string;
+  state?: string;
+  country?: string;
+  countryCode?: string;
+  lat: number;
+  lng: number;
+}): ReversePlace | null {
+  const primary = cleanLabel(input.primary);
+  const state = cleanLabel(input.state);
+  const { country, countryCode } = normalizeCountry(input.country, input.countryCode);
+
+  const base = primary || state || country;
+  if (!base) return null;
+
+  if (STATE_REGION_COUNTRY_CODES.has(countryCode) && state) {
+    const sameAsState = base.toLowerCase() === state.toLowerCase();
+    const isNewYorkCity =
+      base.toLowerCase() === 'new york city' && state.toLowerCase() === 'new york';
+    const title = sameAsState || isNewYorkCity ? base : `${base}, ${state}`;
+    return { title, placeName: title, country, lat: input.lat, lng: input.lng };
+  }
+
+  const placeName =
+    country && country.toLowerCase() !== base.toLowerCase() ? `${base}, ${country}` : base;
+
+  return { title: base, placeName, country, lat: input.lat, lng: input.lng };
 }
 
 export function extractReversePlace(
@@ -58,31 +136,50 @@ export function extractReversePlace(
   lat: number,
   lng: number,
 ): ReversePlace | null {
+  let city = '';
+  let fallbackCity = '';
+  let locality = '';
+  let state = '';
+  let county = '';
+  let name = '';
+  let country = '';
+  let countryCode = '';
+
+  // Scan all returned features so a residential street without `city` or a township name
+  // never hides the real city on an adjacent feature.
   for (const feature of features) {
     const props = feature.properties;
     if (!props) continue;
 
-    // Prefer city/region over POI/street names so trips are named for their destination.
-    const title = firstNonEmpty([
-      props.city,
-      props.locality,
-      props.state,
-      props.county,
-      props.name,
-      props.country,
-    ]);
-    if (!title) continue;
-
-    const country = (props.country ?? '').trim();
-    const placeName =
-      country && country.toLowerCase() !== title.toLowerCase()
-        ? `${title}, ${country}`
-        : title;
-
-    return { title, placeName, country, lat, lng };
+    const candidateCity = cleanLabel(props.city);
+    if (candidateCity) {
+      if (!city && !ADMIN_COUNTY_SUFFIX.test(candidateCity)) city = candidateCity;
+      if (!fallbackCity) fallbackCity = candidateCity;
+    }
+    if (!locality) locality = cleanLabel(props.locality);
+    if (!state) state = cleanLabel(props.state);
+    if (!county) county = cleanLabel(props.county);
+    if (!name) name = cleanLabel(props.name);
+    if (!country) country = cleanLabel(props.country);
+    if (!countryCode) countryCode = (props.countrycode ?? '').trim().toUpperCase();
   }
 
-  return null;
+  const primary = firstNonEmpty([city, fallbackCity, locality, state, county, name, country]);
+  if (!primary) return null;
+
+  return formatReversePlace({ primary, state, country, countryCode, lat, lng });
+}
+
+function cacheKey(lat: number, lng: number): string {
+  return `${lat.toFixed(CACHE_COORD_PRECISION)},${lng.toFixed(CACHE_COORD_PRECISION)}`;
+}
+
+function storeInCache(key: string, place: ReversePlace): void {
+  if (reversePlaceCache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = reversePlaceCache.keys().next().value;
+    if (oldest !== undefined) reversePlaceCache.delete(oldest);
+  }
+  reversePlaceCache.set(key, place);
 }
 
 export const onRequestGet: PagesFunction<AppContext['env']> = async ({
@@ -101,6 +198,12 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
     return errorResponse('Valid lat and lng query parameters are required', 422);
   }
   const { lat, lng } = parsedQuery.data;
+
+  const key = cacheKey(lat, lng);
+  const cached = reversePlaceCache.get(key);
+  if (cached) {
+    return jsonResponse({ ...cached, lat, lng });
+  }
 
   const upstream = new URL('https://photon.komoot.io/reverse');
   upstream.searchParams.set('lat', String(lat));
@@ -150,5 +253,6 @@ export const onRequestGet: PagesFunction<AppContext['env']> = async ({
     return errorResponse('No place found for coordinates', 404);
   }
 
+  storeInCache(key, place);
   return jsonResponse(place);
 };

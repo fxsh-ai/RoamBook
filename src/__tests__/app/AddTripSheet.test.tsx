@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TakeoutScanReport } from '../../core/takeoutScanner';
@@ -103,7 +103,7 @@ describe('AddTripSheet', () => {
     scanner.scanTakeoutZipsForTrips.mockRejectedValue(new Error('Choose .zip when exporting from Takeout'));
     renderSheet();
 
-    await user.click(screen.getByRole('button', { name: 'Google Photos' }));
+    await user.click(screen.getByRole('button', { name: 'Takeout' }));
     await user.upload(zipInput(), new File(['a'], 'takeout.tgz'));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Choose .zip when exporting from Takeout');
@@ -130,9 +130,36 @@ describe('AddTripSheet', () => {
     expect(onImported).not.toHaveBeenCalled();
   });
 
-  it('only offers the Google Photos touch-up once there are trips to file photos into', () => {
+  it('only offers the Google Photos touch-up once there are trips to file photos into', async () => {
+    const user = userEvent.setup();
     renderSheet({ hasTrips: false });
-    expect(screen.queryByRole('button', { name: 'Add from Google Photos' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Google' }));
+
+    expect(screen.getByRole('button', { name: 'Choose from Google Photos' })).toBeDisabled();
+    expect(screen.getByText(/import once with Apple Photos or Takeout first/)).toBeInTheDocument();
+    expect(api.createPickerSession).not.toHaveBeenCalled();
+  });
+
+  it('lists each found trip with its dates, flags short visits, and says why photos were left out', async () => {
+    const maybe = { ...trip('m', 1), status: 'maybe' as const, startDate: '2024-06-02', endDate: '2024-06-02' };
+    scanner.scanTakeoutZipsForTrips.mockResolvedValue(
+      report({
+        missingTimestampCount: 3,
+        clustering: { confirmedTrips: [trip('a', 3)], maybeTrips: [maybe], skippedHomeCount: 0, unlocatedPhotos: [] },
+      }),
+    );
+    renderSheet();
+
+    await userEvent.setup().upload(zipInput(), new File(['a'], 'takeout.zip'));
+
+    const found = await screen.findByRole('list', { name: 'Trips found' });
+    const rows = within(found).getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent('Short visit');
+    expect(rows[1]).not.toHaveTextContent('Short visit');
+    expect(rows[1]).toHaveTextContent('3 photos');
+    expect(screen.getByText('3 photos have no date, so they were skipped.')).toBeInTheDocument();
   });
 
   it('files picked photos into trips by date as soon as the user is done picking', async () => {
@@ -143,7 +170,8 @@ describe('AddTripSheet', () => {
     api.importPickerSession.mockResolvedValue({ tripIds: ['t1', 't2'], importedCount: 6, skippedDuplicateCount: 0, unmatchedCount: 2, failedCount: 0 });
     const { onImported } = renderSheet({ hasTrips: true });
 
-    await user.click(screen.getByRole('button', { name: 'Add from Google Photos' }));
+    await user.click(screen.getByRole('button', { name: 'Google' }));
+    await user.click(screen.getByRole('button', { name: 'Choose from Google Photos' }));
 
     await waitFor(() =>
       expect(onImported).toHaveBeenCalledWith({ title: 'Added 6 photos to 2 trips', description: '2 photos were outside your trips\' dates' }),
@@ -158,7 +186,8 @@ describe('AddTripSheet', () => {
     api.importPickerSession.mockResolvedValue({ tripIds: [], importedCount: 0, skippedDuplicateCount: 0, unmatchedCount: 4, failedCount: 0 });
     const { onImported } = renderSheet({ hasTrips: true });
 
-    await user.click(screen.getByRole('button', { name: 'Add from Google Photos' }));
+    await user.click(screen.getByRole('button', { name: 'Google' }));
+    await user.click(screen.getByRole('button', { name: 'Choose from Google Photos' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent("None of those photos fall within your trips' dates");
     expect(onImported).not.toHaveBeenCalled();

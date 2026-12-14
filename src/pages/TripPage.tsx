@@ -4,13 +4,17 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { CalendarBlank, Images, MapPin, ShareFat } from '../icons';
+import { CalendarBlank, Images, MapPin, PencilSimple, Plus, ShareFat } from '../icons';
 import { BackButton } from '../components/common/BackButton';
+import { Button } from '../components/common/Button';
 import { IconButton } from '../components/common/IconButton';
 import { Avatar } from '../components/display/Avatar';
 import { springs } from '../animations/motion';
-import { formatTripDates, formatTripDay, photosByDay, photoUrl, tripDays, type Trip } from '../domain/trips';
+import { formatTripDates, formatTripDay, formatTripHeroPlace, photosByDay, photoUrl, tripDays, type Trip } from '../domain/trips';
 import { useEdgeSwipeBack } from '../gestures/useEdgeSwipeBack';
+import type { ImportSummary } from './importSummary';
+import { AddPhotosDialog } from './AddPhotosDialog';
+import { TripEditDialog } from './TripEditDialog';
 
 const HERO_IMAGE_PX = 900;
 /** The bar turns solid once only this much of the hero is left, roughly the strip the bar itself covers. */
@@ -23,13 +27,19 @@ export interface TripPageProps {
   onBack: () => void;
   onOpenPhoto: (index: number) => void;
   onShare: () => void;
+  /** The trip was renamed or gained photos; the shell reloads trips and confirms. */
+  onChanged: (summary: ImportSummary) => void;
 }
 
-export function TripPage({ trip, onBack, onOpenPhoto, onShare }: TripPageProps) {
+const TOUCH_UP = { edit: 'edit', photos: 'photos' } as const;
+type TouchUp = (typeof TOUCH_UP)[keyof typeof TOUCH_UP];
+
+export function TripPage({ trip, onBack, onOpenPhoto, onShare, onChanged }: TripPageProps) {
   const sheetRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const heroRef = useRef<HTMLDivElement>(null);
   const [condensed, setCondensed] = useState(false);
+  const [touchUp, setTouchUp] = useState<TouchUp | null>(null);
   useEdgeSwipeBack(sheetRef, onBack);
 
   // The compact title bar takes over once the hero title scrolls away.
@@ -48,6 +58,13 @@ export function TripPage({ trip, onBack, onOpenPhoto, onShare }: TripPageProps) 
   const cover = trip.photos[0];
   const days = photosByDay(trip);
   const indexOf = new Map(trip.photos.map((p, i) => [p.id, i]));
+  const heroPlace = formatTripHeroPlace(trip);
+  const touchUpProps = (kind: TouchUp) => ({
+    trip,
+    open: touchUp === kind,
+    onOpenChange: (open: boolean) => setTouchUp(open ? kind : null),
+    onChanged,
+  });
 
   return (
     <motion.div
@@ -69,10 +86,12 @@ export function TripPage({ trip, onBack, onOpenPhoto, onShare }: TripPageProps) 
           <div ref={heroRef} className="trip-hero">
             {cover ? <img className="trip-hero-image" src={photoUrl(cover, HERO_IMAGE_PX)} alt={cover.alt} style={{ backgroundColor: cover.color }} /> : null}
             <div className="trip-hero-text">
-              <p className="trip-hero-place">
-                <MapPin weight="fill" size={16} />
-                {trip.place}, {trip.country}
-              </p>
+              {heroPlace ? (
+                <p className="trip-hero-place">
+                  <MapPin weight="fill" size={16} />
+                  {heroPlace}
+                </p>
+              ) : null}
               <h1 id="trip-title" className="trip-hero-title">
                 {trip.title}
               </h1>
@@ -100,6 +119,14 @@ export function TripPage({ trip, onBack, onOpenPhoto, onShare }: TripPageProps) 
               </div>
             ) : null}
           </div>
+          <div className="trip-actions">
+            <Button variant="secondary" size="sm" icon={<PencilSimple />} onClick={() => setTouchUp(TOUCH_UP.edit)}>
+              Edit name or place
+            </Button>
+            <Button variant="secondary" size="sm" icon={<Plus />} onClick={() => setTouchUp(TOUCH_UP.photos)}>
+              Add photos
+            </Button>
+          </div>
           {days.map(({ day, photos }) => (
             <section key={day} className="trip-day" aria-labelledby={`day-${day}`}>
               <h2 id={`day-${day}`} className="trip-day-title">
@@ -119,6 +146,8 @@ export function TripPage({ trip, onBack, onOpenPhoto, onShare }: TripPageProps) 
           ))}
         </div>
       </div>
+      <TripEditDialog {...touchUpProps(TOUCH_UP.edit)} />
+      <AddPhotosDialog {...touchUpProps(TOUCH_UP.photos)} />
     </motion.div>
   );
 }

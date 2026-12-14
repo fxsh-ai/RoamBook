@@ -10,7 +10,7 @@ import { GlassCard } from '../components/common/GlassCard';
 import { IconButton } from '../components/common/IconButton';
 import { Avatar } from '../components/display/Avatar';
 import { effects, springs } from '../animations/motion';
-import { formatTripDates, photoUrl, type Trip } from '../domain/trips';
+import { formatTripDates, formatTripPlaceSubtitle, photoUrl, type Trip } from '../domain/trips';
 import { createVelocityTracker, DRAG_SLOP_PX, listenPointer, rubberBand, settleTransform } from '../gestures/gestureMath';
 
 const STRIP_COUNT = 4;
@@ -127,9 +127,7 @@ export function TripCard({ trip, position, onStep, onOpen, onOpenPhoto, onClose 
               <div className="trip-card-head">
                 <div className="trip-card-titles">
                   <h2 className="trip-card-title">{trip.title}</h2>
-                  <p className="trip-card-meta">
-                    {trip.place} · {formatTripDates(trip)}
-                  </p>
+                  <p className="trip-card-meta">{[formatTripPlaceSubtitle(trip), formatTripDates(trip)].filter(Boolean).join(' · ')}</p>
                 </div>
                 {trip.friends.length > 0 ? (
                   <span className="avatar-stack" aria-label={`With ${trip.friends.map((f) => f.name).join(', ')}`}>

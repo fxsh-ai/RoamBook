@@ -1,6 +1,9 @@
-/** First step of the import sheet: pick where the photos live, then follow that export's steps. */
-import { useRef, type ChangeEvent } from 'react';
-import { Archive, FolderOpen, Images } from '../icons';
+/**
+ * First step of the import sheet. All three ways in sit side by side at the top: an Apple Photos
+ * export, a Google Takeout export, or a Google Photos pick that touches up trips already saved.
+ */
+import { useRef, type ChangeEvent, type ReactNode } from 'react';
+import { Archive, FolderOpen, Images, Info } from '../icons';
 import { Button } from '../components/common/Button';
 import { SegmentedToggle } from '../components/common/SegmentedToggle';
 import { BlurCrossfade } from '../components/motion/BlurCrossfade';
@@ -8,53 +11,47 @@ import { ErrorLine, SCAN_MODE, type ScanMode } from './ImportSteps';
 
 const TAKEOUT_URL = 'https://takeout.google.com/settings/takeout/custom/photos';
 
-export const PHOTO_SOURCE = { apple: 'apple', google: 'google' } as const;
+export const PHOTO_SOURCE = { apple: 'apple', takeout: 'takeout', google: 'google' } as const;
 export type PhotoSource = (typeof PHOTO_SOURCE)[keyof typeof PHOTO_SOURCE];
 
 const SOURCE_OPTIONS = [
   { value: PHOTO_SOURCE.apple, label: 'Apple Photos' },
-  { value: PHOTO_SOURCE.google, label: 'Google Photos' },
+  { value: PHOTO_SOURCE.takeout, label: 'Takeout' },
+  { value: PHOTO_SOURCE.google, label: 'Google' },
 ];
 
-function AppleSteps({ onChooseFolder }: { onChooseFolder: () => void }) {
+function SourcePanel({ lede, steps, children }: { lede: string; steps: string[]; children: ReactNode }) {
   return (
     <div className="add-trip">
+      <p className="add-trip-lede">{lede}</p>
       <ol className="add-trip-steps">
-        <li>On your Mac, open Photos and press Command-A to select everything.</li>
-        <li>Choose File, Export, Export Photos. Pick JPEG and turn on Location information.</li>
-        <li>Save them into a new folder, then choose that folder here.</li>
+        {steps.map((step) => (
+          <li key={step}>{step}</li>
+        ))}
       </ol>
-      <p className="add-trip-wait">Takes minutes. Photos kept only in iCloud download first, so a big library takes longer.</p>
-      <Button variant="primary" size="lg" icon={<FolderOpen />} onClick={onChooseFolder}>
-        Choose exported folder
-      </Button>
+      {children}
     </div>
   );
 }
 
-function GoogleSteps({ onChooseZips, onChooseFolder }: { onChooseZips: () => void; onChooseFolder: () => void }) {
-  return (
-    <div className="add-trip">
-      <ol className="add-trip-steps">
-        <li>On a computer, open Google Takeout. Only Google Photos is selected.</li>
-        <li>Choose .zip and the largest file size (50 GB), so you get the fewest files. Any size works.</li>
-        <li>Google emails you when it is ready. That can take a few hours or a few days.</li>
-        <li>Download every zip and choose them all here at once.</li>
-      </ol>
-      <Button variant="primary" size="lg" icon={<Archive />} onClick={onChooseZips}>
-        Choose Takeout files
-      </Button>
-      <div className="add-trip-links">
-        <Button variant="ghost" size="sm" onClick={() => window.open(TAKEOUT_URL, '_blank', 'noopener,noreferrer')}>
-          Open Google Takeout
-        </Button>
-        <Button variant="ghost" size="sm" onClick={onChooseFolder}>
-          Choose an unzipped folder
-        </Button>
-      </div>
-    </div>
-  );
-}
+const APPLE_STEPS = [
+  'On your Mac, open Photos and press Command-A to select everything.',
+  'Choose File, Export, Export Photos. JPEG or HEIC both work, as long as Location information is turned on.',
+  'Save them into a new folder, then choose that folder here.',
+];
+
+const TAKEOUT_STEPS = [
+  'On a computer, open Google Takeout with only Google Photos selected.',
+  'Choose .zip and the largest file size (50 GB), so you get the fewest files.',
+  'Google emails you when it is ready, after a few hours or a few days.',
+  'Download every zip and choose them all here at once.',
+];
+
+const GOOGLE_STEPS = [
+  'Google Photos opens in a new tab.',
+  'Pick the photos you want, then tap Done.',
+  'Each photo is filed into the trip whose dates it falls in.',
+];
 
 export interface StartStepProps {
   error: string | null;
@@ -73,12 +70,9 @@ export function StartStep({ error, hasTrips, source, onSourceChange, onFiles, on
     event.target.value = '';
     if (files.length > 0) onFiles(files, mode);
   };
+
   return (
     <div className="add-trip">
-      <p className="onboard-body">
-        roambook reads your whole library on this device and finds every trip by itself. Exporting is easiest on a computer, and you can
-        import again any time to add new trips.
-      </p>
       <SegmentedToggle ariaLabel="Where your photos are" options={SOURCE_OPTIONS} value={source} onChange={onSourceChange} />
       <ErrorLine error={error} />
       <input ref={zipInputRef} type="file" accept=".zip,application/zip" multiple hidden aria-label="Takeout zip files" onChange={pick(SCAN_MODE.zip)} />
@@ -94,20 +88,44 @@ export function StartStep({ error, hasTrips, source, onSourceChange, onFiles, on
       />
       <BlurCrossfade swapKey={source}>
         {source === PHOTO_SOURCE.apple ? (
-          <AppleSteps onChooseFolder={() => folderInputRef.current?.click()} />
-        ) : (
-          <GoogleSteps onChooseZips={() => zipInputRef.current?.click()} onChooseFolder={() => folderInputRef.current?.click()} />
-        )}
+          <SourcePanel lede="Export your library once and roambook finds every trip on this device." steps={APPLE_STEPS}>
+            <Button variant="primary" size="lg" icon={<FolderOpen />} onClick={() => folderInputRef.current?.click()}>
+              Choose exported folder
+            </Button>
+          </SourcePanel>
+        ) : null}
+        {source === PHOTO_SOURCE.takeout ? (
+          <SourcePanel
+            lede="Run Takeout again any time to add new trips. Photos already saved are skipped automatically."
+            steps={TAKEOUT_STEPS}
+          >
+            <Button variant="primary" size="lg" icon={<Archive />} onClick={() => zipInputRef.current?.click()}>
+              Choose Takeout files
+            </Button>
+            <div className="add-trip-links">
+              <Button variant="ghost" size="sm" onClick={() => window.open(TAKEOUT_URL, '_blank', 'noopener,noreferrer')}>
+                Open Google Takeout
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => folderInputRef.current?.click()}>
+                Choose an unzipped folder
+              </Button>
+            </div>
+          </SourcePanel>
+        ) : null}
+        {source === PHOTO_SOURCE.google ? (
+          <SourcePanel lede="Missing a few shots? Pick them in Google Photos to touch up the trips you already have." steps={GOOGLE_STEPS}>
+            {hasTrips ? null : (
+              <p className="add-trip-note">
+                <Info size={16} />
+                Picked photos are filed into existing trips, so import once with Apple Photos or Takeout first.
+              </p>
+            )}
+            <Button variant="primary" size="lg" icon={<Images />} disabled={!hasTrips} onClick={onPicker}>
+              Choose from Google Photos
+            </Button>
+          </SourcePanel>
+        ) : null}
       </BlurCrossfade>
-      {hasTrips ? (
-        <>
-          <p className="add-trip-section">Touch up</p>
-          <p className="onboard-body">Missing a few photos? Pick them in Google Photos and they are filed into the right trips by date.</p>
-          <Button variant="secondary" size="lg" icon={<Images />} onClick={onPicker}>
-            Add from Google Photos
-          </Button>
-        </>
-      ) : null}
     </div>
   );
 }

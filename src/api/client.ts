@@ -4,7 +4,8 @@
  */
 import type { HomeBase } from '../core/geo';
 import { compressPhotoForUpload } from '../core/imageCompressor';
-import type { TakeoutScanReport } from '../core/takeoutScanner';
+import { parseImageExif } from '../core/takeoutParser';
+import { makePhotoExternalId, type TakeoutScanReport } from '../core/takeoutScanner';
 import type { DetectedTrip, PhotoCandidateInput } from '../core/tripClusterer';
 import { TRIP_STATUS, type Friend, type Photo, type Trip } from '../domain/trips';
 
@@ -18,6 +19,13 @@ const UPLOAD_MAX_DIM = 1600;
 const UPLOAD_QUALITY = 0.82;
 const UPLOAD_CONCURRENCY = 4;
 const KNOWN_IDS_BATCH_SIZE = 500;
+const GEOCODE_RETRY_DELAY_MS = 250;
+const TRANSIENT_GEOCODE_STATUSES = new Set([429, 503]);
+const FALLBACK_MONTH_YEAR = new Intl.DateTimeFormat('en', {
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
 
 export interface AuthUser {
   id: string;
@@ -434,6 +442,140 @@ function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+function isTransientGeocodeError(err: unknown): boolean {
+  return err instanceof ApiError && TRANSIENT_GEOCODE_STATUSES.has(err.status);
+}
+
+function fallbackPlaceForTrip(trip: DetectedTrip): ReversePlace {
+  const ms = Date.parse(`${trip.startDate}T00:00:00Z`);
+  const title = Number.isFinite(ms)
+    ? `Trip in ${FALLBACK_MONTH_YEAR.format(new Date(ms))}`
+    : 'Untitled trip';
+  return {
+    title,
+    placeName: '',
+    country: '',
+    lat: trip.centroid.lat,
+    lng: trip.centroid.lng,
+  };
+}
+
+async function resolveTripPlace(trip: DetectedTrip): Promise<ReversePlace> {
+  try {
+    return await reverseGeocode(trip.centroid.lat, trip.centroid.lng);
+  } catch (err: unknown) {
+    if (!isTransientGeocodeError(err)) return fallbackPlaceForTrip(trip);
+    await new Promise((resolve) => setTimeout(resolve, GEOCODE_RETRY_DELAY_MS));
+    try {
+      return await reverseGeocode(trip.centroid.lat, trip.centroid.lng);
+    } catch (retryErr: unknown) {
+      if (!(retryErr instanceof Error)) throw retryErr;
+      return fallbackPlaceForTrip(trip);
+    }
+  }
+}
+
+interface UploadPhotoMeta {
+  externalId: string;
+  fileName: string;
+  source: 'takeout' | 'upload';
+  takenAtMs: number;
+  lat: number | null;
+  lng: number | null;
+  people: string[];
+}
+
+async function uploadTripPhoto(
+  tripId: string,
+  rawBlob: Blob,
+  meta: UploadPhotoMeta,
+): Promise<{ duplicate: boolean }> {
+  const compressed = await compressPhotoForUpload(rawBlob, UPLOAD_MAX_DIM, UPLOAD_QUALITY);
+  const ext = compressed.mimeType === 'image/webp' ? 'webp' : 'jpg';
+  const form = new FormData();
+  form.append('file', compressed.blob, `${meta.fileName}.${ext}`);
+  form.append(
+    'metadata',
+    JSON.stringify({
+      ...meta,
+      width: compressed.width,
+      height: compressed.height,
+    }),
+  );
+  const res = await fetch(`/api/trips/${encodeURIComponent(tripId)}/photos`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    body: form,
+  });
+  const result = await readApiJson<{ id: string; duplicate?: boolean }>(res);
+  return { duplicate: Boolean(result.duplicate) };
+}
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  const run = async () => {
+    while (nextIndex < items.length) {
+      const item = items[nextIndex];
+      nextIndex += 1;
+      if (item === undefined) break;
+      await worker(item);
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => run()));
+}
+
+export interface LocalPhotoUploadResult {
+  uploaded: number;
+  skipped: number;
+  failed: number;
+  errors: string[];
+}
+
+export async function uploadLocalPhotosToTrip(
+  tripId: string,
+  files: readonly File[],
+  onProgress?: (progress: { done: number; total: number }) => void,
+): Promise<LocalPhotoUploadResult> {
+  let uploaded = 0;
+  let skipped = 0;
+  let failed = 0;
+  let completed = 0;
+  const errors: string[] = [];
+
+  await runWithConcurrency(files, UPLOAD_CONCURRENCY, async (file) => {
+    try {
+      const buf = await file.arrayBuffer();
+      const exif = parseImageExif(file.name, buf);
+      const stableStamp = exif.takenAtMs ?? (file.lastModified > 0 ? file.lastModified : null);
+      const takenAtMs = stableStamp ?? Date.now();
+      const result = await uploadTripPhoto(tripId, file, {
+        externalId: makePhotoExternalId(file.name, stableStamp ?? file.size),
+        fileName: file.name,
+        source: 'upload',
+        takenAtMs,
+        lat: exif.lat,
+        lng: exif.lng,
+        people: [],
+      });
+      if (result.duplicate) skipped += 1;
+      else uploaded += 1;
+    } catch (err: unknown) {
+      failed += 1;
+      errors.push(describeError(err));
+    } finally {
+      completed += 1;
+      onProgress?.({ done: completed, total: files.length });
+    }
+  });
+
+  return { uploaded, skipped, failed, errors };
+}
+
 export async function importTakeout(
   report: TakeoutScanReport,
   onProgress?: (progress: TakeoutImportProgress) => void,
@@ -483,19 +625,7 @@ export async function importTakeout(
       total: allTrips.length,
     });
 
-    let place: ReversePlace;
-    try {
-      place = await reverseGeocode(trip.centroid.lat, trip.centroid.lng);
-    } catch (err: unknown) {
-      failedTrips += 1;
-      errors.push({ scope: 'trip', id: trip.tempId, reason: describeError(err) });
-      onProgress?.({
-        phase: TAKEOUT_IMPORT_PHASE.savingTrips,
-        done: i + 1,
-        total: allTrips.length,
-      });
-      continue;
-    }
+    const place = await resolveTripPlace(trip);
 
     try {
       const createRes = await fetch('/api/trips', {
@@ -504,7 +634,7 @@ export async function importTakeout(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: place.title,
-          placeName: place.placeName,
+          placeName: place.placeName || null,
           country: place.country || null,
           lat: trip.centroid.lat,
           lng: trip.centroid.lng,
@@ -555,65 +685,40 @@ export async function importTakeout(
     total: uploadQueue.length,
   });
 
-  let nextIndex = 0;
   let completed = 0;
-  const workerCount = Math.min(UPLOAD_CONCURRENCY, uploadQueue.length);
-
-  const runWorker = async () => {
-    while (nextIndex < uploadQueue.length) {
-      const task = uploadQueue[nextIndex];
-      nextIndex += 1;
-      if (!task) break;
-      try {
-        const source = report.sourcesById.get(task.photo.id);
-        if (!source) {
-          throw new Error(`Missing photo source for ${task.photo.fileName}`);
-        }
-        const rawBlob = await source.readBlob();
-        const compressed = await compressPhotoForUpload(rawBlob, UPLOAD_MAX_DIM, UPLOAD_QUALITY);
-        const ext = compressed.mimeType === 'image/webp' ? 'webp' : 'jpg';
-        const form = new FormData();
-        form.append('file', compressed.blob, `${task.photo.fileName}.${ext}`);
-        form.append(
-          'metadata',
-          JSON.stringify({
-            externalId: task.photo.id,
-            fileName: task.photo.fileName,
-            source: 'takeout',
-            takenAtMs: task.photo.takenAtMs,
-            lat: task.photo.lat,
-            lng: task.photo.lng,
-            people: task.photo.people,
-            width: compressed.width,
-            height: compressed.height,
-          }),
-        );
-        const upRes = await fetch(`/api/trips/${encodeURIComponent(task.tripId)}/photos`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          body: form,
-        });
-        const uploaded = await readApiJson<{ id: string; duplicate?: boolean }>(upRes);
-        if (uploaded.duplicate) {
-          photosSkipped += 1;
-        } else {
-          photosUploaded += 1;
-        }
-      } catch (err: unknown) {
-        failedPhotos += 1;
-        errors.push({ scope: 'photo', id: task.photo.id, reason: describeError(err) });
-      } finally {
-        completed += 1;
-        onProgress?.({
-          phase: TAKEOUT_IMPORT_PHASE.uploadingPhotos,
-          done: completed,
-          total: uploadQueue.length,
-        });
+  await runWithConcurrency(uploadQueue, UPLOAD_CONCURRENCY, async (task) => {
+    try {
+      const source = report.sourcesById.get(task.photo.id);
+      if (!source) {
+        throw new Error(`Missing photo source for ${task.photo.fileName}`);
       }
+      const rawBlob = await source.readBlob();
+      const uploaded = await uploadTripPhoto(task.tripId, rawBlob, {
+        externalId: task.photo.id,
+        fileName: task.photo.fileName,
+        source: 'takeout',
+        takenAtMs: task.photo.takenAtMs,
+        lat: task.photo.lat,
+        lng: task.photo.lng,
+        people: task.photo.people,
+      });
+      if (uploaded.duplicate) {
+        photosSkipped += 1;
+      } else {
+        photosUploaded += 1;
+      }
+    } catch (err: unknown) {
+      failedPhotos += 1;
+      errors.push({ scope: 'photo', id: task.photo.id, reason: describeError(err) });
+    } finally {
+      completed += 1;
+      onProgress?.({
+        phase: TAKEOUT_IMPORT_PHASE.uploadingPhotos,
+        done: completed,
+        total: uploadQueue.length,
+      });
     }
-  };
-
-  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  });
 
   return {
     tripsCreated,

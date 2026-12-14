@@ -1,8 +1,8 @@
 /**
- * Import trips. The main path is a Google Takeout export: it is scanned on this device, trips are
- * found from each photo's time and place, then the trip photos are saved privately. Running it again
- * later skips what is already saved. Google Photos picks are a touch-up: each picked photo is filed
- * into the existing trip whose dates it falls in.
+ * Import or touch up trips. An Apple Photos or Google Takeout export is scanned on this device, trips
+ * are found from each photo's time and place, then the trip photos are saved privately. Running it
+ * again later skips what is already saved. Google Photos picks are a touch-up: each picked photo is
+ * filed into the existing trip whose dates it falls in.
  */
 import { useEffect, useRef, useState } from 'react';
 import { Drawer } from '../components/overlays/Drawer';
@@ -54,7 +54,7 @@ export function AddTripSheet({ open, onOpenChange, ...flow }: AddTripSheetProps)
     <Drawer.Root open={open} onOpenChange={onOpenChange}>
       <Drawer.Content>
         <Drawer.Header>
-          <Drawer.Title>Import your trips</Drawer.Title>
+          <Drawer.Title>Import or touch up trips</Drawer.Title>
         </Drawer.Header>
         <Drawer.Body>
           <ImportFlow active={open} {...flow} />
