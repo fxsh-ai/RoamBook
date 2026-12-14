@@ -1,271 +1,235 @@
 /**
- * Add a trip from Google Photos in three steps: choose where it was, pick its photos in the Google
- * Photos picker (opened in a new tab), then import. The picker shares no location data, so the
- * place comes from step one. Only the photos the user picks are copied.
+ * Import trips. The main path is a Google Takeout export: it is scanned on this device, trips are
+ * found from each photo's time and place, then the trip photos are saved privately. Running it again
+ * later skips what is already saved. Google Photos picks are a touch-up: each picked photo is filed
+ * into the existing trip whose dates it falls in.
  */
 import { useEffect, useRef, useState } from 'react';
-import { AnimatePresence } from 'motion/react';
-import { ArrowRight, MapPin } from '../icons';
-import { Button } from '../components/common/Button';
-import { ListGroup, ListRow } from '../components/common/ListGroup';
-import { Presence } from '../components/common/Presence';
-import { SearchInput } from '../components/common/SearchInput';
 import { Drawer } from '../components/overlays/Drawer';
-import { createPickerSession, importPickerSession, pollPickerSession, searchPlaces, type PickerSession, type PlaceSuggestion } from '../api/client';
+import {
+  createPickerSession,
+  importPickerSession,
+  importTakeout,
+  pollPickerSession,
+  saveHomeBases,
+  TAKEOUT_IMPORT_PHASE,
+  type PickerSession,
+  type TakeoutImportPhase,
+  type TakeoutImportProgress,
+} from '../api/client';
+import {
+  scanFolderForTrips,
+  scanTakeoutZipsForTrips,
+  type ScanProgress,
+  type TakeoutScanReport,
+} from '../core/takeoutScanner';
+import type { HomeBase, LatLng } from '../core/geo';
+import { PickerStep, ProgressStep, ReviewStep, SCAN_MODE, StartStep, type ScanMode } from './ImportSteps';
+import { pickerSummary, takeoutSummary, type ImportSummary } from './importSummary';
 
-const SEARCH_DEBOUNCE_MS = 250;
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-const STEP = {
-  place: 'place',
-  pick: 'pick',
-  importing: 'importing',
-} as const;
-type Step = (typeof STEP)[keyof typeof STEP];
+const IMPORT_PHASE_LABEL: Record<TakeoutImportPhase, string> = {
+  [TAKEOUT_IMPORT_PHASE.checkingKnown]: 'Checking what is already saved',
+  [TAKEOUT_IMPORT_PHASE.namingTrips]: 'Naming your trips',
+  [TAKEOUT_IMPORT_PHASE.savingTrips]: 'Saving trips',
+  [TAKEOUT_IMPORT_PHASE.uploadingPhotos]: 'Saving photos',
+};
+
+export type { ImportSummary };
 
 export interface AddTripSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onImported: (tripId: string, importedCount: number) => void;
+  homeBases: readonly HomeBase[];
+  knownTripPlaces: readonly LatLng[];
+  /** True once the account has trips, so picked photos have somewhere to go. */
+  hasTrips: boolean;
+  onImported: (summary: ImportSummary) => void;
 }
 
-export function AddTripSheet({ open, onOpenChange, onImported }: AddTripSheetProps) {
+export function AddTripSheet({ open, onOpenChange, ...flow }: AddTripSheetProps) {
   return (
     <Drawer.Root open={open} onOpenChange={onOpenChange}>
       <Drawer.Content>
         <Drawer.Header>
-          <Drawer.Title>Add a trip</Drawer.Title>
+          <Drawer.Title>Import your trips</Drawer.Title>
         </Drawer.Header>
-        {/* The drawer unmounts its content when closed, so each open starts a fresh flow. */}
         <Drawer.Body>
-          <AddTripFlow onImported={onImported} />
+          <ImportFlow active={open} {...flow} />
         </Drawer.Body>
       </Drawer.Content>
     </Drawer.Root>
   );
 }
 
-function AddTripFlow({ onImported }: { onImported: AddTripSheetProps['onImported'] }) {
-  const [step, setStep] = useState<Step>(STEP.place);
-  const [place, setPlace] = useState<PlaceSuggestion | null>(null);
-  const [session, setSession] = useState<PickerSession | null>(null);
-  const [picked, setPicked] = useState<number | null>(null);
+type FlowState =
+  | { kind: 'start' }
+  | { kind: 'scanning'; progress: ScanProgress | null }
+  | { kind: 'review'; report: TakeoutScanReport }
+  | { kind: 'importing'; progress: TakeoutImportProgress | null }
+  | { kind: 'picker'; session: PickerSession | null; importing: boolean };
+
+type ImportFlowProps = Omit<AddTripSheetProps, 'open' | 'onOpenChange'> & { active: boolean };
+
+function ImportFlow({ active, homeBases, knownTripPlaces, hasTrips, onImported }: ImportFlowProps) {
+  const [state, setState] = useState<FlowState>({ kind: 'start' });
   const [error, setError] = useState<string | null>(null);
   const generationRef = useRef(0);
-  const mountedRef = useRef(true);
+  // The drawer keeps its content mounted through the exit animation, so a reopen starts over here
+  // and closing (below) invalidates any work still in flight.
+  const [wasActive, setWasActive] = useState(active);
+  if (active !== wasActive) {
+    setWasActive(active);
+    if (active) {
+      setState({ kind: 'start' });
+      setError(null);
+    }
+  }
 
+  // Async work started before unmount or a restart must not write state afterwards.
   useEffect(() => {
-    mountedRef.current = true;
+    if (!active) generationRef.current += 1;
     return () => {
-      mountedRef.current = false;
       generationRef.current += 1;
     };
-  }, []);
+  }, [active]);
+  const begin = () => {
+    generationRef.current += 1;
+    return generationRef.current;
+  };
+  const isStale = (generation: number) => generationRef.current !== generation;
 
-  const isStale = (generation: number) => !mountedRef.current || generationRef.current !== generation;
-
-  const choosePlace = async (next: PlaceSuggestion) => {
-    const generation = generationRef.current + 1;
-    generationRef.current = generation;
-    setPlace(next);
-    setSession(null);
-    setPicked(null);
+  const scan = async (files: File[], mode: ScanMode) => {
+    const generation = begin();
     setError(null);
-    setStep(STEP.pick);
+    setState({ kind: 'scanning', progress: null });
+    const onProgress = (progress: ScanProgress) => {
+      if (!isStale(generation)) setState({ kind: 'scanning', progress });
+    };
     try {
-      const nextSession = await createPickerSession();
+      const report =
+        mode === SCAN_MODE.zip
+          ? await scanTakeoutZipsForTrips(files, homeBases, knownTripPlaces, onProgress)
+          : await scanFolderForTrips(files, homeBases, knownTripPlaces, onProgress);
       if (isStale(generation)) return;
-      setSession(nextSession);
+      setState({ kind: 'review', report });
     } catch (err: unknown) {
       if (isStale(generation)) return;
       setError(errorText(err));
+      setState({ kind: 'start' });
     }
   };
 
-  const changePlace = () => {
-    generationRef.current += 1;
-    setSession(null);
-    setPicked(null);
+  const runImport = async (report: TakeoutScanReport) => {
+    const generation = begin();
     setError(null);
-    setStep(STEP.place);
+    setState({ kind: 'importing', progress: null });
+    try {
+      if (report.inferredHome) await saveHomeBases([report.inferredHome]);
+      if (isStale(generation)) return;
+      const result = await importTakeout(report, (progress) => {
+        if (!isStale(generation)) setState({ kind: 'importing', progress });
+      });
+      const summary = takeoutSummary(result);
+      if (!summary) {
+        if (isStale(generation)) return;
+        setError(`Nothing was saved. ${result.errors[0]?.reason ?? 'Try again.'}`);
+        setState({ kind: 'review', report });
+        return;
+      }
+      // Reported even if the sheet was closed mid-import: the trips are saved either way.
+      onImported(summary);
+    } catch (err: unknown) {
+      if (isStale(generation)) return;
+      setError(errorText(err));
+      setState({ kind: 'review', report });
+    }
   };
 
-  // Poll until the user taps Done in Google Photos.
+  const startPicker = async () => {
+    const generation = begin();
+    setError(null);
+    setState({ kind: 'picker', session: null, importing: false });
+    try {
+      const session = await createPickerSession();
+      if (isStale(generation)) return;
+      setState({ kind: 'picker', session, importing: false });
+    } catch (err: unknown) {
+      if (isStale(generation)) return;
+      setError(errorText(err));
+      setState({ kind: 'start' });
+    }
+  };
+
+  // Poll until the user taps Done in Google Photos, then file the picks straight away.
+  const pickerSession = state.kind === 'picker' && !state.importing ? state.session : null;
   useEffect(() => {
-    if (!session || picked !== null) return;
+    if (!pickerSession) return;
+    const generation = generationRef.current;
     let timer = 0;
-    let stopped = false;
+    const fileIntoTrips = async () => {
+      setState({ kind: 'picker', session: pickerSession, importing: true });
+      const result = await importPickerSession(pickerSession.sessionId);
+      if (isStale(generation)) return;
+      const summary = pickerSummary(result);
+      if (typeof summary === 'string') {
+        setError(summary);
+        setState({ kind: 'start' });
+        return;
+      }
+      onImported(summary);
+    };
     const poll = async () => {
       try {
-        const result = await pollPickerSession(session.sessionId);
-        if (stopped) return;
+        const result = await pollPickerSession(pickerSession.sessionId);
+        if (isStale(generation)) return;
         if (result.mediaItemsSet) {
-          setPicked(result.items.length);
+          await fileIntoTrips();
           return;
         }
+        timer = window.setTimeout(() => void poll(), pickerSession.pollIntervalMs);
       } catch (err: unknown) {
-        if (stopped) return;
+        if (isStale(generation)) return;
         setError(errorText(err));
-        return;
+        setState({ kind: 'start' });
       }
-      timer = window.setTimeout(() => void poll(), session.pollIntervalMs);
     };
-    timer = window.setTimeout(() => void poll(), session.pollIntervalMs);
-    return () => {
-      stopped = true;
-      window.clearTimeout(timer);
-    };
-  }, [session, picked]);
+    timer = window.setTimeout(() => void poll(), pickerSession.pollIntervalMs);
+    return () => window.clearTimeout(timer);
+    // onImported is a fresh closure each render; polling restarts only for a new session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickerSession]);
 
-  const runImport = async () => {
-    if (!session || !place) return;
-    const generation = generationRef.current;
-    setStep(STEP.importing);
+  const restart = () => {
+    begin();
     setError(null);
-    try {
-      const result = await importPickerSession(session.sessionId, {
-        title: place.placeName,
-        placeName: place.placeName,
-        country: place.country || null,
-        lat: place.lat,
-        lng: place.lng,
-      });
-      if (isStale(generation)) return;
-      if (result.importedCount === 0) {
-        const duplicateWord = result.skippedDuplicateCount === 1 ? 'duplicate' : 'duplicates';
-        setError(
-          `No photos were imported (${result.failedCount} failed, ${result.skippedDuplicateCount} ${duplicateWord}).`,
-        );
-        setStep(STEP.pick);
-        return;
-      }
-      onImported(result.tripId, result.importedCount);
-    } catch (err: unknown) {
-      if (isStale(generation)) return;
-      setError(errorText(err));
-      setStep(STEP.pick);
-    }
+    setState({ kind: 'start' });
   };
 
-  if (step === STEP.place) return <PlaceStep onChoose={(next) => void choosePlace(next)} />;
-
-  const canRetrySession = Boolean(!session && error && place);
-
-  return (
-    <div className="add-trip">
-      <p className="add-trip-place">
-        <MapPin size={16} weight="fill" />
-        {place?.label}
-        <Button variant="ghost" size="sm" onClick={changePlace} disabled={step === STEP.importing}>
-          Change
-        </Button>
-      </p>
-      <AnimatePresence initial={false}>
-        {error ? (
-          <Presence key="error" kind="leaf">
-            <p className="onboard-error" role="alert">
-              {error}
-            </p>
-          </Presence>
-        ) : null}
-      </AnimatePresence>
-      {picked === null ? (
-        <>
-          <p className="onboard-body">Google Photos opens in a new tab. Select the photos from this trip, tap Done, then come back here.</p>
-          <Button
-            variant="primary"
-            size="lg"
-            icon={canRetrySession ? undefined : <ArrowRight weight="bold" />}
-            iconPosition="right"
-            loading={!session && !error}
-            disabled={!session && !canRetrySession}
-            // Opened straight from the tap so popup blockers allow it; /autoclose closes the tab on Done.
-            onClick={() => {
-              if (canRetrySession && place) {
-                void choosePlace(place);
-              } else if (session) {
-                window.open(`${session.pickerUri}/autoclose`, '_blank', 'noopener,noreferrer');
-              }
-            }}
-          >
-            {canRetrySession ? 'Try again' : 'Open Google Photos'}
-          </Button>
-          {session ? (
-            <p className="add-trip-wait" aria-live="polite">
-              Waiting for your picks…
-            </p>
-          ) : null}
-        </>
-      ) : (
-        <>
-          <p className="onboard-body" aria-live="polite">
-            {picked === 1 ? '1 photo picked.' : `${picked} photos picked.`} roambook will copy them into this trip.
-          </p>
-          <Button variant="primary" size="lg" loading={step === STEP.importing} onClick={() => void runImport()} disabled={picked === 0}>
-            Import {picked === 1 ? 'photo' : 'photos'}
-          </Button>
-        </>
-      )}
-    </div>
-  );
-}
-
-function PlaceStep({ onChoose }: { onChoose: (place: PlaceSuggestion) => void }) {
-  const [query, setQuery] = useState('');
-  const [results, setResults] = useState<PlaceSuggestion[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const controllerRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      controllerRef.current?.abort();
-      const controller = new AbortController();
-      controllerRef.current = controller;
-      searchPlaces(query, controller.signal)
-        .then((places) => {
-          setResults(places);
-          setError(null);
-        })
-        .catch((err: unknown) => {
-          if (err instanceof DOMException && err.name === 'AbortError') return;
-          setError(errorText(err));
-        });
-    }, SEARCH_DEBOUNCE_MS);
-    return () => window.clearTimeout(timer);
-  }, [query]);
-
-  useEffect(() => () => controllerRef.current?.abort(), []);
-
-  return (
-    <div className="add-trip">
-      <p className="onboard-body">Where was this trip?</p>
-      <SearchInput value={query} onChange={setQuery} label="City, region or country" />
-      <AnimatePresence initial={false}>
-        {error ? (
-          <Presence key="error" kind="leaf">
-            <p className="onboard-error" role="alert">
-              {error}
-            </p>
-          </Presence>
-        ) : null}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
-        {results.length > 0 ? (
-          <Presence key="results" kind="glass" expand collapse>
-            <ListGroup>
-              {results.map((place) => (
-                <ListRow
-                  key={`${place.lat},${place.lng}`}
-                  title={place.placeName}
-                  meta={place.label}
-                  lead={<MapPin size={18} />}
-                  onClick={() => onChoose(place)}
-                />
-              ))}
-            </ListGroup>
-          </Presence>
-        ) : null}
-      </AnimatePresence>
-    </div>
-  );
+  switch (state.kind) {
+    case 'scanning':
+      return <ProgressStep intro="Finding your trips. Photos stay on this device while they are read." label="Reading your photos" progress={state.progress} />;
+    case 'importing':
+      return (
+        <ProgressStep
+          intro="Keep this tab open until it finishes."
+          label={state.progress ? IMPORT_PHASE_LABEL[state.progress.phase] : 'Getting ready'}
+          progress={state.progress}
+        />
+      );
+    case 'review':
+      return <ReviewStep report={state.report} error={error} onSave={() => void runImport(state.report)} onRestart={restart} />;
+    case 'picker':
+      return <PickerStep session={state.session} importing={state.importing} onCancel={restart} />;
+    case 'start':
+      return (
+        <StartStep
+          error={error}
+          hasTrips={hasTrips}
+          onFiles={(files, mode) => void scan(files, mode)}
+          onPicker={() => void startPicker()}
+        />
+      );
+  }
 }

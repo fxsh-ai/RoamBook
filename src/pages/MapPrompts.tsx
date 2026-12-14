@@ -42,7 +42,7 @@ export function SignInCard({ signInAvailable, error }: SignInCardProps) {
   return (
     <MapPrompt
       title="Every trip you have taken, on one map"
-      body="Sign in with Google, pick your trip photos from Google Photos, and roambook pins each trip where it happened."
+      body="Sign in with Google, bring in your Google Photos, and roambook finds every trip and pins it where it happened."
     >
       <AnimatePresence initial={false}>
         {error ? (
@@ -83,11 +83,11 @@ export function SignInCard({ signInAvailable, error }: SignInCardProps) {
 export function ConnectPhotosCard({ onConnect }: { onConnect: () => void }) {
   return (
     <MapPrompt
-      title="Add your first trip"
-      body="Choose a place, then pick the photos from that trip in Google Photos. roambook copies only the photos you pick."
+      title="Find your trips"
+      body="Export your Google Photos with Google Takeout. roambook reads them on this device and finds your trips by itself."
     >
       <Button variant="primary" size="lg" icon={<Images />} onClick={onConnect}>
-        Connect Google Photos
+        Import your trips
       </Button>
     </MapPrompt>
   );

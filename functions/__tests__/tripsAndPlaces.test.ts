@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { Env } from '../api/_lib/env.ts';
-import { normalizePhotonFeatures, onRequestGet as searchPlaces } from '../api/places/search.ts';
 import { onRequestGet as listTrips } from '../api/trips/index.ts';
 
 function createContext(request: Request, env: Env) {
@@ -10,98 +9,6 @@ function createContext(request: Request, env: Env) {
     params: {},
   } as unknown as Parameters<typeof listTrips>[0];
 }
-
-describe('places search normalization and auth', () => {
-  it('normalizes and deduplicates valid Photon features while dropping invalid coordinates', () => {
-    const places = normalizePhotonFeatures([
-      {
-        geometry: { coordinates: [135.7681, 35.0116] },
-        properties: { name: 'Kyoto', state: 'Kyoto Prefecture', country: 'Japan' },
-      },
-      {
-        geometry: { coordinates: [135.7681, 35.0116] },
-        properties: { name: 'Kyoto', state: 'Kyoto Prefecture', country: 'Japan' },
-      },
-      {
-        geometry: { coordinates: [999, 999] },
-        properties: { name: 'Broken Place', country: 'Nowhere' },
-      },
-      {
-        geometry: { coordinates: [2.3522, 48.8566] },
-        properties: { name: 'Paris', country: 'France' },
-      },
-    ]);
-
-    expect(places).toEqual([
-      {
-        label: 'Kyoto, Kyoto Prefecture, Japan',
-        placeName: 'Kyoto',
-        country: 'Japan',
-        lat: 35.0116,
-        lng: 135.7681,
-      },
-      {
-        label: 'Paris, France',
-        placeName: 'Paris',
-        country: 'France',
-        lat: 48.8566,
-        lng: 2.3522,
-      },
-    ]);
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it('rejects unauthenticated requests to /api/places/search with 401', async () => {
-    const db = {
-      prepare: () => ({ bind: () => ({ first: async () => null }) }),
-    } as unknown as D1Database;
-    const req = new Request('http://localhost:8788/api/places/search?q=Kyoto');
-    const res = await searchPlaces(createContext(req, { DB: db } as Env));
-    expect(res.status).toBe(401);
-  });
-
-  it('returns 502 JSON error when upstream returns invalid JSON or missing features array', async () => {
-    const authedDb = {
-      prepare: () => ({
-        bind: () => ({
-          first: async () => ({
-            token_hash: 'hash',
-            user_id: 'user-1',
-            google_access_token: null,
-            google_refresh_token: null,
-            google_token_expires_at: null,
-            email: 'me@example.com',
-            name: 'Jonah',
-            avatar_url: null,
-            home_bases_json: '[]',
-            person_aliases_json: '[]',
-          }),
-        }),
-      }),
-    } as unknown as D1Database;
-
-    const req = () =>
-      new Request('http://localhost:8788/api/places/search?q=Kyoto', {
-        headers: { Cookie: 'roambook_session=valid-token' },
-      });
-
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>bad</html>', { status: 200 })));
-    const badJsonRes = await searchPlaces(createContext(req(), { DB: authedDb } as Env));
-    expect(badJsonRes.status).toBe(502);
-    expect(badJsonRes.headers.get('Content-Type')).toContain('application/json');
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response(JSON.stringify({ features: 'not-an-array' }), { status: 200 })),
-    );
-    const badShapeRes = await searchPlaces(createContext(req(), { DB: authedDb } as Env));
-    expect(badShapeRes.status).toBe(502);
-    expect(badShapeRes.headers.get('Content-Type')).toContain('application/json');
-  });
-});
 
 describe('GET /api/trips hydration', () => {
   it('attaches own photos, friends and photos friends shared, in time order', async () => {

@@ -6,7 +6,7 @@ Roambook is a travel map and trip journal web app built with React, Vite, MapLib
 
 - The main shell in `src/app/App.tsx` renders an interactive MapLibre GL trip map under `Map`, `Trips`, and `Friends` tabs.
 - Trip details and full-screen photos open as layered views backed by browser history in `src/app/useLayerRoute.ts`, so back gestures and the Escape key close one layer at a time.
-- The workbench at `/workbench` in `src/workbench/WorkbenchApp.tsx` imports Google Takeout ZIP archives or folders and connects to Google Photos Picker sessions.
+- `src/core/takeoutScanner.ts` scans Google Takeout ZIP archives or folders in the browser, infers a home base when none is set, and clusters trips locally.
 - `src/core/tripClusterer.ts` groups timestamped, geotagged photos into trips outside configured home bases, and `src/core/tripMatcher.ts` matches overlapping trips between friends.
 - `src/core/imageCompressor.ts` compresses photos on the client before upload to Cloudflare R2, while metadata lives in Cloudflare D1.
 - Shared trip photos remain private until the owner approves them in the `shared_trip_photos` table.
@@ -18,8 +18,7 @@ Roambook is a travel map and trip journal web app built with React, Vite, MapLib
 | `src/app/` | Contains the app shell, tab navigation, media queries, and history-backed layer routing. |
 | `src/pages/` | Contains the trip list, trip detail, friends list, map overlays, and photo viewer screens. |
 | `src/map/` | Contains the MapLibre GL map component and camera controls. |
-| `src/core/` | Contains geolocation math, the ZIP reader, the Google Takeout parser, trip clustering, friend trip matching, and client-side image compression. |
-| `src/workbench/` | Contains the developer ingestion workbench mounted at `/workbench` for testing Takeout scans, Google Photos Picker sessions, and uploads. |
+| `src/core/` | Contains geolocation math, home-base inference, the ZIP reader, the Google Takeout scanner and parser, trip clustering, friend trip matching, and client-side image compression. |
 | `src/components/`, `src/styles/`, `src/hooks/`, `src/animations/` | Contain shared UI components, tokens, hooks, and motion utilities synced from `app-kit`. |
 | `functions/api/` | Contains Cloudflare Pages Functions for Google OAuth, home bases, trips, photo uploads and image delivery, Google Photos Picker sessions, friendships, and trip match requests. |
 | `migrations/0001_initial.sql` | Defines the Cloudflare D1 SQLite schema for users, sessions, OAuth states, trips, photos, friendships, trip groups, match requests, and consent-gated shared photos. |
@@ -58,8 +57,6 @@ Run the full stack with Cloudflare Pages Functions, local D1, and local R2 on `h
 ```bash
 npm run fullstack
 ```
-
-Open `/workbench` in the browser to access the Takeout and Google Photos Picker ingestion workbench.
 
 ## Tests and checks
 

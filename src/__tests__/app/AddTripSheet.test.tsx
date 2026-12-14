@@ -1,227 +1,152 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AddTripSheet } from '../../pages/AddTripSheet';
+import type { TakeoutScanReport } from '../../core/takeoutScanner';
+import type { DetectedTrip } from '../../core/tripClusterer';
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
+const api = vi.hoisted(() => ({
+  createPickerSession: vi.fn(),
+  pollPickerSession: vi.fn(),
+  importPickerSession: vi.fn(),
+  importTakeout: vi.fn(),
+  saveHomeBases: vi.fn(),
+}));
+const scanner = vi.hoisted(() => ({ scanTakeoutZipsForTrips: vi.fn(), scanFolderForTrips: vi.fn() }));
+
+vi.mock('../../api/client', async (importOriginal) => ({ ...(await importOriginal<object>()), ...api }));
+vi.mock('../../core/takeoutScanner', async (importOriginal) => ({ ...(await importOriginal<object>()), ...scanner }));
+
+const { AddTripSheet } = await import('../../pages/AddTripSheet');
+
+function trip(id: string, photoCount: number): DetectedTrip {
+  return {
+    tempId: id,
+    status: 'confirmed',
+    promotedFromKnownPlace: false,
+    startDate: '2024-04-01',
+    endDate: '2024-04-05',
+    distinctDays: 5,
+    centroid: { lat: 35, lng: 135 },
+    photos: Array.from({ length: photoCount }, (_, i) => ({ id: `${id}-${i}`, fileName: `${i}.jpg`, takenAtMs: 0, lat: 35, lng: 135, people: [] })),
+    peopleSummary: [],
+  };
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
+function report(overrides: Partial<TakeoutScanReport> = {}): TakeoutScanReport {
+  return {
+    mode: 'zip',
+    totalImageFiles: 40,
+    sidecarsMatched: 40,
+    exifFallbackCount: 0,
+    duplicatePhotosSkipped: 0,
+    missingTimestampCount: 0,
+    inferredHome: { id: 'home', label: 'Home', lat: 40, lng: -74, radiusKm: 50 },
+    scanDurationMs: 5,
+    clustering: { confirmedTrips: [trip('a', 3), trip('b', 2)], maybeTrips: [], skippedHomeCount: 30, unlocatedPhotos: [] },
+    sourcesById: new Map(),
+    ...overrides,
+  };
 }
 
-const KYOTO = {
-  label: 'Kyoto, Japan',
-  placeName: 'Kyoto',
-  country: 'Japan',
-  lat: 35.0116,
-  lng: 135.7681,
-};
+const IMPORT_OK = { tripsCreated: 2, tripsMerged: 0, photosUploaded: 5, photosSkipped: 0, failedTrips: 0, failedPhotos: 0, errors: [] };
 
-const LISBON = {
-  label: 'Lisbon, Portugal',
-  placeName: 'Lisbon',
-  country: 'Portugal',
-  lat: 38.7223,
-  lng: -9.1393,
-};
+function renderSheet(props: { hasTrips?: boolean; onImported?: () => void } = {}) {
+  const onImported = props.onImported ?? vi.fn();
+  const { container } = render(
+    <AddTripSheet open onOpenChange={() => {}} homeBases={[]} knownTripPlaces={[]} hasTrips={props.hasTrips ?? false} onImported={onImported} />,
+  );
+  return { onImported, container };
+}
 
-describe('AddTripSheet picker flow', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
+const zipInput = () => screen.getByLabelText('Takeout zip files');
+
+describe('AddTripSheet', () => {
+  afterEach(() => vi.clearAllMocks());
+
+  it('never asks where a trip was; Takeout files are scanned and saved with the inferred home', async () => {
+    const user = userEvent.setup();
+    const scanned = report();
+    scanner.scanTakeoutZipsForTrips.mockResolvedValue(scanned);
+    api.saveHomeBases.mockResolvedValue(undefined);
+    api.importTakeout.mockResolvedValue(IMPORT_OK);
+    const { onImported } = renderSheet();
+
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    const parts = [new File(['a'], 'takeout-001.zip'), new File(['b'], 'takeout-002.zip')];
+    await user.upload(zipInput(), parts);
+
+    expect(scanner.scanTakeoutZipsForTrips).toHaveBeenCalledWith(parts, [], [], expect.any(Function));
+    expect(await screen.findByText('Found 2 trips')).toBeInTheDocument();
+    expect(screen.getByText('30 photos taken near home left out.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Save trips' }));
+    await waitFor(() => expect(onImported).toHaveBeenCalledWith({ title: 'Imported 2 trips', description: '5 photos saved' }));
+    expect(api.saveHomeBases).toHaveBeenCalledWith([scanned.inferredHome]);
+    expect(api.importTakeout).toHaveBeenCalledWith(scanned, expect.any(Function));
   });
 
-  it('clears session and picked state on Change and ignores stale session creations', async () => {
-    const user = userEvent.setup();
-    const firstSession = deferred<Response>();
-    let sessionCount = 0;
+  it('shows the scanner error, such as a .tgz export, and stays on the start step', async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    scanner.scanTakeoutZipsForTrips.mockRejectedValue(new Error('Choose .zip when exporting from Takeout'));
+    renderSheet();
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn((input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.startsWith('/api/places/search')) {
-          const places = url.includes('Kyoto') ? [KYOTO] : [LISBON];
-          return Promise.resolve(jsonResponse({ places }));
-        }
-        if (url === '/api/picker/sessions') {
-          sessionCount += 1;
-          if (sessionCount === 1) return firstSession.promise;
-          return Promise.resolve(
-            jsonResponse({
-              sessionId: 'sess-lisbon',
-              pickerUri: 'https://photos.google.com/picker/lisbon',
-              pollingConfig: { pollInterval: '15s' },
-            }),
-          );
-        }
-        return Promise.resolve(jsonResponse({ error: 'Unexpected' }, 404));
-      }),
-    );
+    await user.upload(zipInput(), new File(['a'], 'takeout.tgz'));
 
-    render(<AddTripSheet open onOpenChange={() => {}} onImported={() => {}} />);
-
-    const search = screen.getByRole('textbox', { name: 'City, region or country' });
-    await user.type(search, 'Kyoto');
-    await user.click(await screen.findByText('Kyoto, Japan'));
-
-    // First picker session is still pending; click Change and pick Lisbon instead.
-    await user.click(screen.getByRole('button', { name: 'Change' }));
-    const searchAgain = screen.getByRole('textbox', { name: 'City, region or country' });
-    await user.type(searchAgain, 'Lisbon');
-    await user.click(await screen.findByText('Lisbon, Portugal'));
-
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Open Google Photos' })).toBeEnabled(),
-    );
-
-    // Resolve the stale Kyoto session; it must not overwrite the Lisbon session or error.
-    firstSession.reject(new Error('Stale Kyoto error'));
-    await Promise.resolve();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Open Google Photos' })).toBeEnabled();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Choose .zip when exporting from Takeout');
+    expect(screen.getByRole('button', { name: 'Choose Takeout files' })).toBeInTheDocument();
   });
 
-  it('offers a retry button when createPickerSession fails and recovers on click', async () => {
+  it('keeps the review open with the reason when nothing could be saved', async () => {
     const user = userEvent.setup();
-    let attempts = 0;
+    scanner.scanTakeoutZipsForTrips.mockResolvedValue(report({ inferredHome: null }));
+    api.importTakeout.mockResolvedValue({
+      ...IMPORT_OK,
+      tripsCreated: 0,
+      photosUploaded: 0,
+      failedTrips: 2,
+      errors: [{ scope: 'trip', id: 'a', reason: 'Could not name this place' }],
+    });
+    const { onImported } = renderSheet();
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn((input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.startsWith('/api/places/search')) {
-          return Promise.resolve(jsonResponse({ places: [KYOTO] }));
-        }
-        if (url === '/api/picker/sessions') {
-          attempts += 1;
-          if (attempts === 1) {
-            return Promise.resolve(jsonResponse({ error: 'Picker temporarily down' }, 503));
-          }
-          return Promise.resolve(
-            jsonResponse({
-              sessionId: 'sess-2',
-              pickerUri: 'https://photos.google.com/picker/2',
-              pollingConfig: { pollInterval: '15s' },
-            }),
-          );
-        }
-        return Promise.resolve(jsonResponse({ error: 'Unexpected' }, 404));
-      }),
-    );
+    await user.upload(zipInput(), new File(['a'], 'takeout.zip'));
+    await user.click(await screen.findByRole('button', { name: 'Save trips' }));
 
-    render(<AddTripSheet open onOpenChange={() => {}} onImported={() => {}} />);
-    await user.type(screen.getByRole('textbox', { name: 'City, region or country' }), 'Kyoto');
-    await user.click(await screen.findByText('Kyoto, Japan'));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('Picker temporarily down');
-    await user.click(screen.getByRole('button', { name: 'Try again' }));
-
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Open Google Photos' })).toBeEnabled(),
-    );
-    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
-  });
-
-  it('shows an error with failed and duplicate counts when importedCount is 0 and skips onImported on unmount', async () => {
-    const user = userEvent.setup();
-    const onImported = vi.fn();
-    let importCalls = 0;
-    const secondImport = deferred<Response>();
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn((input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.startsWith('/api/places/search')) {
-          return Promise.resolve(jsonResponse({ places: [KYOTO] }));
-        }
-        if (url === '/api/picker/sessions') {
-          return Promise.resolve(
-            jsonResponse({
-              sessionId: 'sess-1',
-              pickerUri: 'https://photos.google.com/picker/1',
-              pollingConfig: { pollInterval: '2s' },
-            }),
-          );
-        }
-        if (url === '/api/picker/sessions/sess-1') {
-          return Promise.resolve(
-            jsonResponse({
-              sessionId: 'sess-1',
-              mediaItemsSet: true,
-              items: [
-                {
-                  id: 'm1',
-                  createTime: null,
-                  type: 'PHOTO',
-                  filename: 'a.jpg',
-                  mimeType: 'image/jpeg',
-                  width: 1000,
-                  height: 800,
-                },
-              ],
-            }),
-          );
-        }
-        if (url === '/api/picker/sessions/sess-1/import') {
-          importCalls += 1;
-          if (importCalls === 1) {
-            return Promise.resolve(
-              jsonResponse({
-                tripId: 'trip-1',
-                importedCount: 0,
-                skippedDuplicateCount: 2,
-                failedCount: 1,
-              }),
-            );
-          }
-          return secondImport.promise;
-        }
-        return Promise.resolve(jsonResponse({ error: 'Unexpected' }, 404));
-      }),
-    );
-
-    const { unmount } = render(
-      <AddTripSheet open onOpenChange={() => {}} onImported={onImported} />,
-    );
-    await user.type(screen.getByRole('textbox', { name: 'City, region or country' }), 'Kyoto');
-    await user.click(await screen.findByText('Kyoto, Japan'));
-
-    const importButton = await screen.findByRole(
-      'button',
-      { name: 'Import photo' },
-      { timeout: 5000 },
-    );
-    await user.click(importButton);
-
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('1 failed');
-    expect(alert).toHaveTextContent('2 duplicates');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Nothing was saved. Could not name this place');
+    expect(api.saveHomeBases).not.toHaveBeenCalled();
     expect(onImported).not.toHaveBeenCalled();
+  });
 
-    // Start a second import and unmount before it resolves: onImported must never fire.
-    await user.click(screen.getByRole('button', { name: 'Import photo' }));
-    unmount();
-    secondImport.resolve(
-      jsonResponse({
-        tripId: 'trip-1',
-        importedCount: 1,
-        skippedDuplicateCount: 0,
-        failedCount: 0,
-      }),
+  it('only offers the Google Photos touch-up once there are trips to file photos into', () => {
+    renderSheet({ hasTrips: false });
+    expect(screen.queryByRole('button', { name: 'Add from Google Photos' })).not.toBeInTheDocument();
+  });
+
+  it('files picked photos into trips by date as soon as the user is done picking', async () => {
+    const user = userEvent.setup();
+    api.createPickerSession.mockResolvedValue({ sessionId: 's1', pickerUri: 'https://photos.google.com/picker/s1', pollIntervalMs: 1 });
+    api.pollPickerSession.mockResolvedValueOnce({ sessionId: 's1', mediaItemsSet: false, items: [] });
+    api.pollPickerSession.mockResolvedValue({ sessionId: 's1', mediaItemsSet: true, items: [] });
+    api.importPickerSession.mockResolvedValue({ tripIds: ['t1', 't2'], importedCount: 6, skippedDuplicateCount: 0, unmatchedCount: 2, failedCount: 0 });
+    const { onImported } = renderSheet({ hasTrips: true });
+
+    await user.click(screen.getByRole('button', { name: 'Add from Google Photos' }));
+
+    await waitFor(() =>
+      expect(onImported).toHaveBeenCalledWith({ title: 'Added 6 photos to 2 trips', description: '2 photos were outside your trips\' dates' }),
     );
-    await Promise.resolve();
+    expect(api.importPickerSession).toHaveBeenCalledWith('s1');
+  });
+
+  it('explains when no picked photo falls inside any trip', async () => {
+    const user = userEvent.setup();
+    api.createPickerSession.mockResolvedValue({ sessionId: 's2', pickerUri: 'https://photos.google.com/picker/s2', pollIntervalMs: 1 });
+    api.pollPickerSession.mockResolvedValue({ sessionId: 's2', mediaItemsSet: true, items: [] });
+    api.importPickerSession.mockResolvedValue({ tripIds: [], importedCount: 0, skippedDuplicateCount: 0, unmatchedCount: 4, failedCount: 0 });
+    const { onImported } = renderSheet({ hasTrips: true });
+
+    await user.click(screen.getByRole('button', { name: 'Add from Google Photos' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("None of those photos fall within your trips' dates");
     expect(onImported).not.toHaveBeenCalled();
   });
 });

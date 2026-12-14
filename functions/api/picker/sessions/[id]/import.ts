@@ -10,14 +10,69 @@ import {
 import { fetchGooglePhotosMediaBytes } from '../../../_lib/uploadValidation.ts';
 import { listAllPickedItems } from '../[id].ts';
 
+const MS_PER_DAY = 86_400_000;
+const DAY_END_OFFSET_MS = MS_PER_DAY - 1;
+const DATE_SLACK_DAYS = 1;
+
 const ImportPickerSchema = z.object({
-  title: z.string().trim().min(1).max(120),
-  placeName: z.string().trim().min(1).max(120),
-  country: z.string().trim().max(80).nullable().optional(),
-  lat: z.number().min(-90).max(90).nullable().optional(),
-  lng: z.number().min(-180).max(180).nullable().optional(),
-  existingTripId: z.string().uuid().optional(),
+  existingTripId: z.string().trim().min(1).max(128).optional(),
 });
+
+export interface PickerTripCandidate {
+  id: string;
+  start_date: string;
+  end_date: string;
+}
+
+/**
+ * Finds the user's trip whose date range covers `takenAtMs` (allowing 1 calendar day of slack
+ * on either end). When several trips match, prefers the trip containing the timestamp, then the
+ * smallest distance to the trip's date range, then the closest trip midpoint.
+ */
+export function findMatchingTripForTimestamp(
+  takenAtMs: number,
+  trips: readonly PickerTripCandidate[],
+): PickerTripCandidate | null {
+  if (!Number.isFinite(takenAtMs)) return null;
+  const photoDayMs = Date.parse(`${new Date(takenAtMs).toISOString().slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(photoDayMs)) return null;
+
+  const slackMs = DATE_SLACK_DAYS * MS_PER_DAY;
+  let best: PickerTripCandidate | null = null;
+  let bestRangeDist = Infinity;
+  let bestMidpointDist = Infinity;
+
+  for (const trip of trips) {
+    const startMs = Date.parse(`${trip.start_date}T00:00:00Z`);
+    const endDayMs = Date.parse(`${trip.end_date}T00:00:00Z`);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endDayMs)) continue;
+    if (photoDayMs < startMs - slackMs || photoDayMs > endDayMs + slackMs) continue;
+
+    const endInclusiveMs = endDayMs + DAY_END_OFFSET_MS;
+    const rangeDist =
+      takenAtMs < startMs
+        ? startMs - takenAtMs
+        : takenAtMs > endInclusiveMs
+          ? takenAtMs - endInclusiveMs
+          : 0;
+    const midpointMs = (startMs + endInclusiveMs) / 2;
+    const midpointDist = Math.abs(takenAtMs - midpointMs);
+
+    if (
+      !best ||
+      rangeDist < bestRangeDist ||
+      (rangeDist === bestRangeDist &&
+        (midpointDist < bestMidpointDist ||
+          (midpointDist === bestMidpointDist && trip.id < best.id)))
+    ) {
+      best = trip;
+      bestRangeDist = rangeDist;
+      bestMidpointDist = midpointDist;
+    }
+  }
+
+  return best;
+}
 
 export const onRequestPost: PagesFunction<AppContext['env']> = async ({
   request,
@@ -49,53 +104,54 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
     return errorResponse('No importable photos found in this picker session', 400);
   }
 
-  const timestamps = photoItems
-    .map((i) => (i.createTime ? Date.parse(i.createTime) : Date.now()))
-    .filter((ms) => Number.isFinite(ms))
-    .sort((a, b) => a - b);
+  let forcedTripId: string | null = null;
+  let userTrips: PickerTripCandidate[] = [];
 
-  const startDate = new Date(timestamps[0] ?? Date.now()).toISOString().slice(0, 10);
-  const endDate = new Date(timestamps[timestamps.length - 1] ?? Date.now())
-    .toISOString()
-    .slice(0, 10);
-
-  const now = Date.now();
-  let tripId = body.data.existingTripId;
-
-  if (tripId) {
-    const owned = await env.DB.prepare('SELECT id FROM trips WHERE id = ? AND user_id = ?')
-      .bind(tripId, session.userId)
+  if (body.data.existingTripId) {
+    const owned = await env.DB.prepare(
+      `SELECT id FROM trips WHERE id = ? AND user_id = ? AND status != 'dismissed'`,
+    )
+      .bind(body.data.existingTripId, session.userId)
       .first<{ id: string }>();
     if (!owned) return errorResponse('Trip not found', 404);
+    forcedTripId = owned.id;
   } else {
-    tripId = crypto.randomUUID();
-    await env.DB.prepare(
-      `INSERT INTO trips (
-        id, user_id, title, place_name, country, lat, lng,
-        start_date, end_date, status, promoted_from_known_place, source, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', 0, 'picker', ?, ?)`,
+    const rows = await env.DB.prepare(
+      `SELECT id, start_date, end_date
+       FROM trips
+       WHERE user_id = ? AND status != 'dismissed'`,
     )
-      .bind(
-        tripId,
-        session.userId,
-        body.data.title,
-        body.data.placeName,
-        body.data.country ?? null,
-        body.data.lat ?? null,
-        body.data.lng ?? null,
-        startDate,
-        endDate,
-        now,
-        now,
-      )
-      .run();
+      .bind(session.userId)
+      .all<PickerTripCandidate>();
+    userTrips = rows.results;
   }
 
+  const now = Date.now();
+  const affectedTripIds = new Set<string>();
   let importedCount = 0;
   let skippedDuplicateCount = 0;
+  let unmatchedCount = 0;
   let failedCount = 0;
 
   for (const item of photoItems) {
+    const parsedCreateMs =
+      item.createTime !== undefined ? Date.parse(item.createTime) : NaN;
+    const hasValidTime = Number.isFinite(parsedCreateMs);
+
+    let targetTripId = forcedTripId;
+    if (!targetTripId) {
+      if (!hasValidTime) {
+        unmatchedCount += 1;
+        continue;
+      }
+      const matchedTrip = findMatchingTripForTimestamp(parsedCreateMs, userTrips);
+      if (!matchedTrip) {
+        unmatchedCount += 1;
+        continue;
+      }
+      targetTripId = matchedTrip.id;
+    }
+
     const existing = await env.DB.prepare(
       `SELECT id FROM photos WHERE user_id = ? AND source = 'picker' AND external_id = ?`,
     )
@@ -107,19 +163,22 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
       continue;
     }
 
+    const baseUrl = item.mediaFile?.baseUrl;
+    if (!baseUrl) {
+      failedCount += 1;
+      continue;
+    }
+
     try {
       const { bytes, mimeType } = await fetchGooglePhotosMediaBytes(
-        item.mediaFile!.baseUrl!,
+        baseUrl,
         accessToken,
         1600,
       );
       const photoId = crypto.randomUUID();
       const ext = mimeType === 'image/webp' ? 'webp' : mimeType === 'image/png' ? 'png' : 'jpg';
-      const storageKey = `d1/users/${session.userId}/trips/${tripId}/${photoId}.${ext}`;
-
-      const takenAtMs = item.createTime && Number.isFinite(Date.parse(item.createTime))
-        ? Date.parse(item.createTime)
-        : now;
+      const storageKey = `d1/users/${session.userId}/trips/${targetTripId}/${photoId}.${ext}`;
+      const takenAtMs = hasValidTime ? parsedCreateMs : now;
 
       await env.DB.batch([
         env.DB.prepare(
@@ -130,13 +189,13 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
         ).bind(
           photoId,
           session.userId,
-          tripId,
+          targetTripId,
           storageKey,
           item.id,
           item.mediaFile?.filename ?? `${item.id}.${ext}`,
           takenAtMs,
-          body.data.lat ?? null,
-          body.data.lng ?? null,
+          null,
+          null,
           mimeType,
           item.mediaFile?.mediaFileMetadata?.width ?? null,
           item.mediaFile?.mediaFileMetadata?.height ?? null,
@@ -148,6 +207,7 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
         ).bind(photoId, mimeType, bytes),
       ]);
 
+      affectedTripIds.add(targetTripId);
       importedCount += 1;
     } catch (err) {
       console.error('Picker item import failed:', item.id, err);
@@ -156,9 +216,10 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
   }
 
   return jsonResponse({
-    tripId,
+    tripIds: [...affectedTripIds],
     importedCount,
     skippedDuplicateCount,
+    unmatchedCount,
     failedCount,
   });
 };

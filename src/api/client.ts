@@ -4,9 +4,9 @@
  */
 import type { HomeBase } from '../core/geo';
 import { compressPhotoForUpload } from '../core/imageCompressor';
-import type { DetectedTrip } from '../core/tripClusterer';
+import type { TakeoutScanReport } from '../core/takeoutScanner';
+import type { DetectedTrip, PhotoCandidateInput } from '../core/tripClusterer';
 import { TRIP_STATUS, type Friend, type Photo, type Trip } from '../domain/trips';
-import type { TakeoutScanReport } from '../workbench/takeoutScanner';
 
 const MS_PER_DAY = 86_400_000;
 const MS_PER_SECOND = 1000;
@@ -16,6 +16,8 @@ const MAX_POLL_MS = 15_000;
 const DEFAULT_PHOTO_DIM = 1200;
 const UPLOAD_MAX_DIM = 1600;
 const UPLOAD_QUALITY = 0.82;
+const UPLOAD_CONCURRENCY = 4;
+const KNOWN_IDS_BATCH_SIZE = 500;
 
 export interface AuthUser {
   id: string;
@@ -85,27 +87,55 @@ export interface PickerPollResult {
 }
 
 export interface ImportPickerPayload {
-  title: string;
-  placeName: string;
-  country?: string | null;
-  lat?: number | null;
-  lng?: number | null;
   existingTripId?: string;
 }
 
 export interface ImportPickerResult {
-  tripId: string;
+  tripIds: string[];
   importedCount: number;
   skippedDuplicateCount: number;
+  unmatchedCount: number;
   failedCount: number;
 }
 
-export interface PlaceSuggestion {
-  label: string;
+export interface ReversePlace {
+  title: string;
   placeName: string;
   country: string;
   lat: number;
   lng: number;
+}
+
+export const TAKEOUT_IMPORT_PHASE = {
+  checkingKnown: 'checkingKnown',
+  namingTrips: 'namingTrips',
+  savingTrips: 'savingTrips',
+  uploadingPhotos: 'uploadingPhotos',
+} as const;
+
+export type TakeoutImportPhase =
+  (typeof TAKEOUT_IMPORT_PHASE)[keyof typeof TAKEOUT_IMPORT_PHASE];
+
+export interface TakeoutImportProgress {
+  phase: TakeoutImportPhase;
+  done: number;
+  total: number;
+}
+
+export interface TakeoutImportFailure {
+  scope: 'trip' | 'photo';
+  id: string;
+  reason: string;
+}
+
+export interface TakeoutImportResult {
+  tripsCreated: number;
+  tripsMerged: number;
+  photosUploaded: number;
+  photosSkipped: number;
+  failedTrips: number;
+  failedPhotos: number;
+  errors: TakeoutImportFailure[];
 }
 
 export interface FriendRecord {
@@ -295,7 +325,7 @@ export async function pollPickerSession(sessionId: string): Promise<PickerPollRe
 
 export async function importPickerSession(
   sessionId: string,
-  payload: ImportPickerPayload,
+  payload: ImportPickerPayload = {},
 ): Promise<ImportPickerResult> {
   const res = await fetch(`/api/picker/sessions/${encodeURIComponent(sessionId)}/import`, {
     method: 'POST',
@@ -306,15 +336,39 @@ export async function importPickerSession(
   return readApiJson(res);
 }
 
-export async function searchPlaces(query: string, signal?: AbortSignal): Promise<PlaceSuggestion[]> {
-  const trimmed = query.trim();
-  if (trimmed.length < 2) return [];
-  const res = await fetch(`/api/places/search?q=${encodeURIComponent(trimmed)}`, {
+export async function reverseGeocode(
+  lat: number,
+  lng: number,
+  signal?: AbortSignal,
+): Promise<ReversePlace> {
+  const params = new URLSearchParams({ lat: String(lat), lng: String(lng) });
+  const res = await fetch(`/api/places/reverse?${params.toString()}`, {
     credentials: 'same-origin',
     signal,
   });
-  const data = await readApiJson<{ places: PlaceSuggestion[] }>(res);
-  return data.places ?? [];
+  return readApiJson<ReversePlace>(res);
+}
+
+export async function fetchKnownPhotoIds(
+  source: 'takeout' | 'picker' | 'upload',
+  externalIds: readonly string[],
+): Promise<Set<string>> {
+  const uniqueIds = [...new Set(externalIds)];
+  const known = new Set<string>();
+  for (let i = 0; i < uniqueIds.length; i += KNOWN_IDS_BATCH_SIZE) {
+    const batch = uniqueIds.slice(i, i + KNOWN_IDS_BATCH_SIZE);
+    const res = await fetch('/api/photos/known', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source, externalIds: batch }),
+    });
+    const data = await readApiJson<{ knownIds: string[] }>(res);
+    for (const id of data.knownIds) {
+      known.add(id);
+    }
+  }
+  return known;
 }
 
 export async function fetchFriends(): Promise<FriendRecord[]> {
@@ -376,63 +430,198 @@ export async function saveHomeBases(homeBases: HomeBase[]): Promise<void> {
   await readApiJson(res);
 }
 
-export async function saveDetectedTakeoutTrip(
-  trip: DetectedTrip,
-  report: TakeoutScanReport,
-  meta: { title: string; placeName: string; country?: string },
-  onProgress?: (done: number, total: number) => void,
-): Promise<{ tripId: string; uploaded: number }> {
-  const createRes = await fetch('/api/trips', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      title: meta.title,
-      placeName: meta.placeName,
-      country: meta.country ?? null,
-      lat: trip.centroid.lat,
-      lng: trip.centroid.lng,
-      startDate: trip.startDate,
-      endDate: trip.endDate,
-      status: trip.status,
-      promotedFromKnownPlace: trip.promotedFromKnownPlace,
-      source: 'takeout',
-    }),
-  });
-  const { id: tripId } = await readApiJson<{ id: string }>(createRes);
+function describeError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
-  let uploaded = 0;
-  for (let i = 0; i < trip.photos.length; i += 1) {
-    const p = trip.photos[i];
-    if (!p) continue;
-    const source = report.sourcesById.get(p.id);
-    if (!source) continue;
-    const rawBlob = await source.readBlob();
-    const compressed = await compressPhotoForUpload(rawBlob, UPLOAD_MAX_DIM, UPLOAD_QUALITY);
-    const form = new FormData();
-    form.append('file', compressed.blob, `${p.fileName}.webp`);
-    form.append(
-      'metadata',
-      JSON.stringify({
-        externalId: p.id,
-        fileName: p.fileName,
-        source: 'takeout',
-        takenAtMs: p.takenAtMs,
-        lat: p.lat,
-        lng: p.lng,
-        people: p.people,
-        width: compressed.width,
-        height: compressed.height,
-      }),
-    );
-    const upRes = await fetch(`/api/trips/${encodeURIComponent(tripId)}/photos`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      body: form,
-    });
-    if (upRes.ok) uploaded += 1;
-    onProgress?.(i + 1, trip.photos.length);
+export async function importTakeout(
+  report: TakeoutScanReport,
+  onProgress?: (progress: TakeoutImportProgress) => void,
+): Promise<TakeoutImportResult> {
+  const allTrips: DetectedTrip[] = [
+    ...report.clustering.confirmedTrips,
+    ...report.clustering.maybeTrips,
+  ];
+  const errors: TakeoutImportFailure[] = [];
+
+  if (allTrips.length === 0) {
+    return {
+      tripsCreated: 0,
+      tripsMerged: 0,
+      photosUploaded: 0,
+      photosSkipped: 0,
+      failedTrips: 0,
+      failedPhotos: 0,
+      errors,
+    };
   }
 
-  return { tripId, uploaded };
+  const allPhotoIds = [...new Set(allTrips.flatMap((trip) => trip.photos.map((p) => p.id)))];
+  onProgress?.({
+    phase: TAKEOUT_IMPORT_PHASE.checkingKnown,
+    done: 0,
+    total: allPhotoIds.length,
+  });
+  const knownIds = await fetchKnownPhotoIds('takeout', allPhotoIds);
+  onProgress?.({
+    phase: TAKEOUT_IMPORT_PHASE.checkingKnown,
+    done: allPhotoIds.length,
+    total: allPhotoIds.length,
+  });
+
+  let tripsCreated = 0;
+  let tripsMerged = 0;
+  let failedTrips = 0;
+  const savedTrips: Array<{ tripId: string; trip: DetectedTrip }> = [];
+
+  for (let i = 0; i < allTrips.length; i += 1) {
+    const trip = allTrips[i];
+    if (!trip) continue;
+    onProgress?.({
+      phase: TAKEOUT_IMPORT_PHASE.namingTrips,
+      done: i,
+      total: allTrips.length,
+    });
+
+    let place: ReversePlace;
+    try {
+      place = await reverseGeocode(trip.centroid.lat, trip.centroid.lng);
+    } catch (err: unknown) {
+      failedTrips += 1;
+      errors.push({ scope: 'trip', id: trip.tempId, reason: describeError(err) });
+      onProgress?.({
+        phase: TAKEOUT_IMPORT_PHASE.savingTrips,
+        done: i + 1,
+        total: allTrips.length,
+      });
+      continue;
+    }
+
+    try {
+      const createRes = await fetch('/api/trips', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: place.title,
+          placeName: place.placeName,
+          country: place.country || null,
+          lat: trip.centroid.lat,
+          lng: trip.centroid.lng,
+          startDate: trip.startDate,
+          endDate: trip.endDate,
+          status: trip.status,
+          promotedFromKnownPlace: trip.promotedFromKnownPlace,
+          source: 'takeout',
+        }),
+      });
+      const saved = await readApiJson<{ id: string; merged?: boolean }>(createRes);
+      if (saved.merged) {
+        tripsMerged += 1;
+      } else {
+        tripsCreated += 1;
+      }
+      savedTrips.push({ tripId: saved.id, trip });
+    } catch (err: unknown) {
+      failedTrips += 1;
+      errors.push({ scope: 'trip', id: trip.tempId, reason: describeError(err) });
+    }
+
+    onProgress?.({
+      phase: TAKEOUT_IMPORT_PHASE.savingTrips,
+      done: i + 1,
+      total: allTrips.length,
+    });
+  }
+
+  let photosUploaded = 0;
+  let photosSkipped = 0;
+  let failedPhotos = 0;
+  const uploadQueue: Array<{ tripId: string; photo: PhotoCandidateInput }> = [];
+
+  for (const { tripId, trip } of savedTrips) {
+    for (const photo of trip.photos) {
+      if (knownIds.has(photo.id)) {
+        photosSkipped += 1;
+        continue;
+      }
+      uploadQueue.push({ tripId, photo });
+    }
+  }
+
+  onProgress?.({
+    phase: TAKEOUT_IMPORT_PHASE.uploadingPhotos,
+    done: 0,
+    total: uploadQueue.length,
+  });
+
+  let nextIndex = 0;
+  let completed = 0;
+  const workerCount = Math.min(UPLOAD_CONCURRENCY, uploadQueue.length);
+
+  const runWorker = async () => {
+    while (nextIndex < uploadQueue.length) {
+      const task = uploadQueue[nextIndex];
+      nextIndex += 1;
+      if (!task) break;
+      try {
+        const source = report.sourcesById.get(task.photo.id);
+        if (!source) {
+          throw new Error(`Missing photo source for ${task.photo.fileName}`);
+        }
+        const rawBlob = await source.readBlob();
+        const compressed = await compressPhotoForUpload(rawBlob, UPLOAD_MAX_DIM, UPLOAD_QUALITY);
+        const ext = compressed.mimeType === 'image/webp' ? 'webp' : 'jpg';
+        const form = new FormData();
+        form.append('file', compressed.blob, `${task.photo.fileName}.${ext}`);
+        form.append(
+          'metadata',
+          JSON.stringify({
+            externalId: task.photo.id,
+            fileName: task.photo.fileName,
+            source: 'takeout',
+            takenAtMs: task.photo.takenAtMs,
+            lat: task.photo.lat,
+            lng: task.photo.lng,
+            people: task.photo.people,
+            width: compressed.width,
+            height: compressed.height,
+          }),
+        );
+        const upRes = await fetch(`/api/trips/${encodeURIComponent(task.tripId)}/photos`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          body: form,
+        });
+        const uploaded = await readApiJson<{ id: string; duplicate?: boolean }>(upRes);
+        if (uploaded.duplicate) {
+          photosSkipped += 1;
+        } else {
+          photosUploaded += 1;
+        }
+      } catch (err: unknown) {
+        failedPhotos += 1;
+        errors.push({ scope: 'photo', id: task.photo.id, reason: describeError(err) });
+      } finally {
+        completed += 1;
+        onProgress?.({
+          phase: TAKEOUT_IMPORT_PHASE.uploadingPhotos,
+          done: completed,
+          total: uploadQueue.length,
+        });
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+  return {
+    tripsCreated,
+    tripsMerged,
+    photosUploaded,
+    photosSkipped,
+    failedTrips,
+    failedPhotos,
+    errors,
+  };
 }

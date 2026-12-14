@@ -52,7 +52,7 @@ export const appConfig: AppConfig = defineApp({
       root: '.add-trip',
       covers: ['AddTripSheet'],
       open: async (page) => {
-        await page.getByRole('button', { name: 'Add a trip' }).click();
+        await page.getByRole('button', { name: 'Import trips' }).click();
       },
       skip: { navClearance: 'a sheet covers the nav' },
     },

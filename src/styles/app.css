@@ -45,6 +45,9 @@ body:has(.app) { overflow: hidden; overscroll-behavior: none; background: var(--
 .map-top > * { pointer-events: auto; }
 .map-top .map-brand { margin-inline-end: auto; }
 .app:not([data-tab='map']) .map-top { display: none; }
+/* Glass over the live map re-blurs every frame while it pans; a smaller radius keeps panning smooth. */
+.map-top,
+.map-zoom-controls { --glass-blur: blur(10px) saturate(160%); }
 
 .map-zoom-controls {
     position: absolute;
@@ -76,7 +79,7 @@ body:has(.app) { overflow: hidden; overscroll-behavior: none; background: var(--
 
 /* Pins: the trip's cover photo on a light ring, a count badge, and a stem to the exact spot. */
 .pin-host { z-index: var(--z-raised); }
-.pin-host:has(.pin[data-selected]) { z-index: var(--z-sticky); }
+.pin-host.pin-host-selected { z-index: var(--z-sticky); }
 /* MapLibre fades pins on the far side of the globe to opacity 0; hide them from taps, focus and screen readers too. */
 .pin-host.maplibregl-marker-covered { visibility: hidden; }
 .pin { position: relative; display: grid; justify-items: center; }
@@ -473,7 +476,10 @@ body:has(.app) { overflow: hidden; overscroll-behavior: none; background: var(--
 .onboard-body { color: var(--color-fg-muted); text-wrap: pretty; }
 .onboard-error { color: var(--color-danger-text); font-size: var(--text-sm); }
 .add-trip { display: grid; gap: var(--space-3); padding-block-end: var(--space-4); }
-.add-trip-place { display: flex; align-items: center; gap: var(--space-2); font-weight: var(--font-weight-semibold); }
+:where(.add-trip) p { margin: 0; }
+.add-trip-found { font-size: var(--text-lg); font-weight: var(--font-weight-semibold); }
+.add-trip-section { margin-block-start: var(--space-4); font-weight: var(--font-weight-semibold); }
+.add-trip-links { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .add-trip-wait { color: var(--color-fg-subtle); font-size: var(--text-sm); }
 
 /* ── Wide screens: the map stays in view beside cards and trips ──────── */

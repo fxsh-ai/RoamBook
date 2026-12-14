@@ -15,7 +15,7 @@ import { useToast } from '../components/overlays/Toast';
 import { addFriend, logout, respondToFriendRequest, respondToMatch, updateTrip, type PendingMatchRecord } from '../api/client';
 import { sortTrips, TRIP_STATUS, tripStats } from '../domain/trips';
 import { TripMap, type CameraPadding } from '../map/TripMap';
-import { AddTripSheet } from '../pages/AddTripSheet';
+import { AddTripSheet, type ImportSummary } from '../pages/AddTripSheet';
 import { FriendsPage, DECISION, type Decision } from '../pages/FriendsPage';
 import { authErrorMessage, ConnectPhotosCard, SignInCard } from '../pages/MapPrompts';
 import { PhotoPeek, TripCard } from '../pages/MapOverlays';
@@ -70,6 +70,10 @@ export function App() {
   const { trips, setTrips, reload } = account;
   const [authError] = useState(readAuthError);
   const [adding, setAdding] = useState(false);
+  const knownTripPlaces = useMemo(
+    () => trips.flatMap((t) => (t.status === TRIP_STATUS.confirmed && t.lat !== null && t.lng !== null ? [{ lat: t.lat, lng: t.lng }] : [])),
+    [trips],
+  );
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -160,13 +164,10 @@ export function App() {
     }
   };
 
-  const onImported = (tripId: string, importedCount: number) => {
+  const onImported = (summary: ImportSummary) => {
     setAdding(false);
-    toast.add({ title: `Imported ${importedCount} ${importedCount === 1 ? 'photo' : 'photos'}`, type: 'success' });
-    void reload().then(() => {
-      setTab(TABS.map);
-      write({ selected: tripId, trip: null, photo: null }, HISTORY_MODE.push);
-    });
+    toast.add({ title: summary.title, description: summary.description, type: 'success' });
+    void reload().then(() => setTab(TABS.map));
   };
 
   const signOut = async () => {
@@ -235,7 +236,7 @@ export function App() {
           <IconButton variant="glass" label="Show the whole world" icon={<Compass />} onClick={() => setResetToken((n) => n + 1)} />
           {user ? (
             <>
-              <IconButton variant="glass" label="Add a trip" icon={<Plus />} onClick={() => setAdding(true)} />
+              <IconButton variant="glass" label="Import trips" icon={<Plus />} onClick={() => setAdding(true)} />
               <Menu.Root>
                 <Menu.Trigger
                   {...HELD_PRESS}
@@ -309,7 +310,14 @@ export function App() {
         </BottomTabBar>
       </div>
 
-      <AddTripSheet open={adding} onOpenChange={setAdding} onImported={onImported} />
+      <AddTripSheet
+        open={adding}
+        onOpenChange={setAdding}
+        homeBases={user?.homeBases ?? []}
+        knownTripPlaces={knownTripPlaces}
+        hasTrips={trips.length > 0}
+        onImported={onImported}
+      />
 
       <AnimatePresence>{peek ? <PhotoPeek key={peek.id} trip={peek} /> : null}</AnimatePresence>
 

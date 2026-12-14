@@ -4,7 +4,7 @@
  * Markers are MapLibre DOM markers whose content React renders through portals, so pins are real
  * buttons with focus and keyboard support.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { LngLatBounds, Map as MapLibreMap, Marker, setWorkerUrl } from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
@@ -40,6 +40,8 @@ const FRAME_PADDING_PX = 96;
 const GROUP_FIT_MAX_ZOOM = 8;
 const FLY_SPEED = 1.4;
 const MAX_FIT_PADDING_RATIO = 0.35;
+const MAX_MAP_PIXEL_RATIO = 2;
+const PIN_HOST_SELECTED_CLASS = 'pin-host-selected';
 const ZERO_PADDING: CameraPadding = { top: 0, bottom: 0, left: 0, right: 0 };
 
 export interface CameraPadding {
@@ -97,6 +99,7 @@ export function TripMap({ trips, selectedId, onSelect, onPeek, padding, resetTok
       minZoom: MIN_MAP_ZOOM,
       maxZoom: MAX_MAP_ZOOM,
       attributionControl: { compact: true },
+      pixelRatio: Math.min(window.devicePixelRatio || 1, MAX_MAP_PIXEL_RATIO),
       renderWorldCopies: true,
       maxPitch: 0,
       dragRotate: false,
@@ -273,8 +276,18 @@ export function TripMap({ trips, selectedId, onSelect, onPeek, padding, resetTok
     });
   };
 
-  const groupKeyByTrip = new Map(hosts.flatMap(({ key, group }) => group.ids.map((id) => [id, key] as const)));
+  const groupKeyByTrip = useMemo(
+    () => new Map(hosts.flatMap(({ key, group }) => group.ids.map((id) => [id, key] as const))),
+    [hosts],
+  );
   const selectedGroupKey = selectedId ? groupKeyByTrip.get(selectedId) : undefined;
+
+  useLayoutEffect(() => {
+    const activeKey = selected !== undefined ? selectedGroupKey : undefined;
+    for (const { key, host } of hosts) {
+      host.classList.toggle(PIN_HOST_SELECTED_CLASS, key === activeKey);
+    }
+  }, [hosts, selected, selectedGroupKey]);
 
   return (
     <>
@@ -354,6 +367,7 @@ function TripPin({ trips, selected, selectedTrip, onActivate, onPeek }: TripPinP
                 className="pin-fan-photo shape-squircle--tile"
                 src={photoUrl(photo, FAN_PHOTO_PX)}
                 alt=""
+                decoding="async"
                 draggable={false}
                 style={{ backgroundColor: photo.color } as CSSProperties}
                 initial={{ opacity: 0, scale: 0.4, x: 0, y: 30, rotate: 0 }}
@@ -422,6 +436,7 @@ function TripPin({ trips, selected, selectedTrip, onActivate, onPeek }: TripPinP
             className="pin-photo shape-squircle--tile"
             src={photoUrl(cover, PIN_PHOTO_PX)}
             alt=""
+            decoding="async"
             draggable={false}
             style={{ backgroundColor: cover.color }}
           />

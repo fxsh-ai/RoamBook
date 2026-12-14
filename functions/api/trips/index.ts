@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { haversineKm, isValidCoordinate } from '../../../src/core/geo.ts';
 import { getSession } from '../_lib/auth.ts';
 import type { AppContext } from '../_lib/env.ts';
 import {
@@ -8,18 +9,91 @@ import {
   verifySameOrigin,
 } from '../_lib/http.ts';
 
-const CreateTripSchema = z.object({
-  title: z.string().trim().min(1).max(120),
-  placeName: z.string().trim().max(120).nullable().optional(),
-  country: z.string().trim().max(80).nullable().optional(),
-  lat: z.number().min(-90).max(90).nullable().optional(),
-  lng: z.number().min(-180).max(180).nullable().optional(),
-  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  status: z.enum(['confirmed', 'maybe']).default('confirmed'),
-  promotedFromKnownPlace: z.boolean().optional(),
-  source: z.enum(['takeout', 'picker', 'manual']).default('takeout'),
-});
+const MS_PER_DAY = 86_400_000;
+const TAKEOUT_MERGE_SLACK_DAYS = 1;
+const TAKEOUT_MERGE_RADIUS_KM = 120;
+
+const CreateTripSchema = z
+  .object({
+    title: z.string().trim().min(1).max(120),
+    placeName: z.string().trim().max(120).nullable().optional(),
+    country: z.string().trim().max(80).nullable().optional(),
+    lat: z.number().min(-90).max(90).nullable().optional(),
+    lng: z.number().min(-180).max(180).nullable().optional(),
+    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    status: z.enum(['confirmed', 'maybe']).default('confirmed'),
+    promotedFromKnownPlace: z.boolean().optional(),
+    source: z.enum(['takeout', 'picker', 'manual']).default('takeout'),
+  })
+  .refine((data) => data.startDate <= data.endDate, {
+    message: 'endDate must be on or after startDate',
+    path: ['endDate'],
+  });
+
+interface ExistingTripCandidate {
+  id: string;
+  start_date: string;
+  end_date: string;
+  lat: number;
+  lng: number;
+  status: string;
+}
+
+function datesOverlapWithSlack(
+  startA: string,
+  endA: string,
+  startB: string,
+  endB: string,
+  slackDays: number,
+): boolean {
+  const aStart = Date.parse(`${startA}T00:00:00Z`);
+  const aEnd = Date.parse(`${endA}T00:00:00Z`);
+  const bStart = Date.parse(`${startB}T00:00:00Z`);
+  const bEnd = Date.parse(`${endB}T00:00:00Z`);
+  if (
+    !Number.isFinite(aStart) ||
+    !Number.isFinite(aEnd) ||
+    !Number.isFinite(bStart) ||
+    !Number.isFinite(bEnd)
+  ) {
+    return false;
+  }
+  const slackMs = slackDays * MS_PER_DAY;
+  return aStart <= bEnd + slackMs && bStart <= aEnd + slackMs;
+}
+
+function findMergeableTakeoutTrip(
+  incoming: { startDate: string; endDate: string; lat: number; lng: number },
+  existingTrips: readonly ExistingTripCandidate[],
+): ExistingTripCandidate | null {
+  let best: ExistingTripCandidate | null = null;
+  let bestDistance = Infinity;
+
+  for (const trip of existingTrips) {
+    if (
+      !datesOverlapWithSlack(
+        incoming.startDate,
+        incoming.endDate,
+        trip.start_date,
+        trip.end_date,
+        TAKEOUT_MERGE_SLACK_DAYS,
+      )
+    ) {
+      continue;
+    }
+    const distance = haversineKm(
+      { lat: incoming.lat, lng: incoming.lng },
+      { lat: trip.lat, lng: trip.lng },
+    );
+    if (distance <= TAKEOUT_MERGE_RADIUS_KM && distance < bestDistance) {
+      bestDistance = distance;
+      best = trip;
+    }
+  }
+
+  return best;
+}
 
 export const onRequestGet: PagesFunction<AppContext['env']> = async ({
   request,
@@ -179,8 +253,57 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
   const body = await readJsonBody(request, CreateTripSchema);
   if (!body.ok) return body.response;
 
-  const id = crypto.randomUUID();
   const now = Date.now();
+
+  if (
+    body.data.source === 'takeout' &&
+    body.data.lat != null &&
+    body.data.lng != null &&
+    isValidCoordinate(body.data.lat, body.data.lng)
+  ) {
+    const existingRows = await env.DB.prepare(
+      `SELECT id, start_date, end_date, lat, lng, status
+       FROM trips
+       WHERE user_id = ? AND status != 'dismissed' AND lat IS NOT NULL AND lng IS NOT NULL`,
+    )
+      .bind(session.userId)
+      .all<ExistingTripCandidate>();
+
+    const match = findMergeableTakeoutTrip(
+      {
+        startDate: body.data.startDate,
+        endDate: body.data.endDate,
+        lat: body.data.lat,
+        lng: body.data.lng,
+      },
+      existingRows.results,
+    );
+
+    if (match) {
+      const mergedStart =
+        body.data.startDate < match.start_date ? body.data.startDate : match.start_date;
+      const mergedEnd =
+        body.data.endDate > match.end_date ? body.data.endDate : match.end_date;
+      const mergedStatus =
+        match.status === 'confirmed' ||
+        body.data.status === 'confirmed' ||
+        mergedStart !== mergedEnd
+          ? 'confirmed'
+          : 'maybe';
+
+      await env.DB.prepare(
+        `UPDATE trips
+         SET start_date = ?, end_date = ?, status = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`,
+      )
+        .bind(mergedStart, mergedEnd, mergedStatus, now, match.id, session.userId)
+        .run();
+
+      return jsonResponse({ id: match.id, status: mergedStatus, merged: true }, 200);
+    }
+  }
+
+  const id = crypto.randomUUID();
 
   await env.DB.prepare(
     `INSERT INTO trips (
@@ -206,5 +329,5 @@ export const onRequestPost: PagesFunction<AppContext['env']> = async ({
     )
     .run();
 
-  return jsonResponse({ id, status: body.data.status }, 201);
+  return jsonResponse({ id, status: body.data.status, merged: false }, 201);
 };
