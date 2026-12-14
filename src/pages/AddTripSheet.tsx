@@ -24,7 +24,8 @@ import {
   type TakeoutScanReport,
 } from '../core/takeoutScanner';
 import type { HomeBase, LatLng } from '../core/geo';
-import { PickerStep, ProgressStep, ReviewStep, SCAN_MODE, StartStep, type ScanMode } from './ImportSteps';
+import { PickerStep, ProgressStep, ReviewStep, SCAN_MODE, type ScanMode } from './ImportSteps';
+import { PHOTO_SOURCE, StartStep, type PhotoSource } from './ImportSources';
 import { pickerSummary, takeoutSummary, type ImportSummary } from './importSummary';
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -75,6 +76,8 @@ type ImportFlowProps = Omit<AddTripSheetProps, 'open' | 'onOpenChange'> & { acti
 function ImportFlow({ active, homeBases, knownTripPlaces, hasTrips, onImported }: ImportFlowProps) {
   const [state, setState] = useState<FlowState>({ kind: 'start' });
   const [error, setError] = useState<string | null>(null);
+  // Lives here, not in StartStep, so a failed scan returns to the export steps the user was following.
+  const [source, setSource] = useState<PhotoSource>(PHOTO_SOURCE.apple);
   const generationRef = useRef(0);
   // The drawer keeps its content mounted through the exit animation, so a reopen starts over here
   // and closing (below) invalidates any work still in flight.
@@ -227,6 +230,8 @@ function ImportFlow({ active, homeBases, knownTripPlaces, hasTrips, onImported }
         <StartStep
           error={error}
           hasTrips={hasTrips}
+          source={source}
+          onSourceChange={setSource}
           onFiles={(files, mode) => void scan(files, mode)}
           onPicker={() => void startPicker()}
         />

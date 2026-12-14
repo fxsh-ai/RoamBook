@@ -480,6 +480,7 @@ body:has(.app) { overflow: hidden; overscroll-behavior: none; background: var(--
 .add-trip-found { font-size: var(--text-lg); font-weight: var(--font-weight-semibold); }
 .add-trip-section { margin-block-start: var(--space-4); font-weight: var(--font-weight-semibold); }
 .add-trip-links { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.add-trip-steps { display: grid; gap: var(--space-2); margin: 0; padding-inline-start: var(--space-5); color: var(--color-fg-muted); text-wrap: pretty; }
 .add-trip-wait { color: var(--color-fg-subtle); font-size: var(--text-sm); }
 
 /* ── Wide screens: the map stays in view beside cards and trips ──────── */

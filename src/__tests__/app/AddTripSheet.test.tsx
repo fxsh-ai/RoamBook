@@ -85,15 +85,29 @@ describe('AddTripSheet', () => {
     expect(api.importTakeout).toHaveBeenCalledWith(scanned, expect.any(Function));
   });
 
+  it('starts on Apple Photos and scans the exported folder', async () => {
+    const user = userEvent.setup();
+    scanner.scanFolderForTrips.mockResolvedValue(report());
+    renderSheet();
+
+    const photos = [new File(['a'], 'IMG_0001.jpeg'), new File(['b'], 'IMG_0002.jpeg')];
+    await user.upload(screen.getByLabelText('Exported photos folder'), photos);
+
+    expect(screen.queryByRole('button', { name: 'Choose Takeout files' })).not.toBeInTheDocument();
+    expect(scanner.scanFolderForTrips).toHaveBeenCalledWith(photos, [], [], expect.any(Function));
+    expect(await screen.findByText('Found 2 trips')).toBeInTheDocument();
+  });
+
   it('shows the scanner error, such as a .tgz export, and stays on the start step', async () => {
     const user = userEvent.setup({ applyAccept: false });
     scanner.scanTakeoutZipsForTrips.mockRejectedValue(new Error('Choose .zip when exporting from Takeout'));
     renderSheet();
 
+    await user.click(screen.getByRole('button', { name: 'Google Photos' }));
     await user.upload(zipInput(), new File(['a'], 'takeout.tgz'));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Choose .zip when exporting from Takeout');
-    expect(screen.getByRole('button', { name: 'Choose Takeout files' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Choose Takeout files' })).toBeInTheDocument();
   });
 
   it('keeps the review open with the reason when nothing could be saved', async () => {
