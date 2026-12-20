@@ -45,6 +45,17 @@ body:has(.app) { overflow: hidden; overscroll-behavior: none; background: var(--
 .map-top > * { pointer-events: auto; }
 .map-top .map-brand { margin-inline-end: auto; }
 .app:not([data-tab='map']) .map-top { display: none; }
+.app-install-slot {
+    position: fixed;
+    inset-block-start: calc(max(var(--space-3), env(safe-area-inset-top, 0px)) + 56px);
+    inset-inline: var(--space-3);
+    max-width: 480px;
+    margin-inline: auto;
+    z-index: var(--z-sticky);
+}
+.app:not([data-tab='map']) .app-install-slot {
+    inset-block-start: calc(env(safe-area-inset-top, 0px) + var(--space-2));
+}
 /* Glass over the live map re-blurs every frame while it pans; a smaller radius keeps panning smooth. */
 .map-top,
 .map-zoom-controls { --glass-blur: blur(10px) saturate(160%); }

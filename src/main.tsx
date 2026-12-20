@@ -7,6 +7,7 @@ import './styles/app.css';
 import { IconProvider } from './icons';
 import { MotionProvider } from './animations/motion';
 import { Toast } from './components/overlays/Toast';
+import { startInstallTracking } from './lib/installPrompt';
 import { startThemePreference } from './lib/themePreference';
 import { App } from './app/App';
 
@@ -15,6 +16,7 @@ if (!rootEl) {
   throw new Error('Missing #root mount element');
 }
 
+startInstallTracking();
 startThemePreference({ defaultChoice: 'system', themeColors: { light: '#f4f6f8', dark: '#16191d' } });
 
 createRoot(rootEl).render(

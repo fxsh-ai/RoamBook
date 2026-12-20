@@ -9,6 +9,7 @@ import { Button } from '../components/common/Button';
 import { IconButton } from '../components/common/IconButton';
 import { Avatar } from '../components/display/Avatar';
 import { Banner } from '../components/display/Banner';
+import { InstallPrompt } from '../components/display/InstallPrompt';
 import { BottomTabBar, TabPanel } from '../components/navigation/Tabs';
 import { Menu } from '../components/overlays/Menu';
 import { useToast } from '../components/overlays/Toast';
@@ -263,6 +264,8 @@ export function App() {
             </>
           ) : null}
         </header>
+
+        <InstallPrompt appName="roambook" sticky={false} className="app-install-slot" />
 
         <BottomTabBar items={TAB_ITEMS} value={tab} onValueChange={setTab} label="Sections" className="app-tabs">
           <TabPanel value={TABS.map} className="app-panel app-panel--map">
